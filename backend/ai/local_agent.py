@@ -1,0 +1,257 @@
+"""Deterministic copilot used when no LLM is configured (or the LLM call fails).
+
+Keyword intent detection + regex slot filling + templated engineering reports. It calls the same
+tools as the LLM path, so every number in its answers comes from a simulation, never from a template.
+"""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from ai.tools import ToolContext, ToolError, execute_tool, summarize_tool_result
+
+INTENT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "counterfactual": ("what if", "what happens", "counterfactual", "simulate", "would happen", "co jeśli",
+                       "co jesli", "co się stanie", "co sie stanie", "symul"),
+    "diagnose": ("diagnos", "what's wrong", "what is wrong", "root cause", "why ", "fault", "anomal", "alarm",
+                 "awari", "usterk", "dlaczego", "co jest nie tak"),
+    "pareto": ("pareto", "trade-off", "tradeoff", "optimal flow", "best flow", "sweep", "design space", "kompromis"),
+    "status": ("status", "telemetry", "right now", "current", "how is", "how are", "ppue", "margin", "stan ", "teraz"),
+}
+INTENT_PRIORITY = ("counterfactual", "diagnose", "pareto", "status")
+
+PUMP_WORDS = ("pump", "impeller", "cavitation", "efficiency", "vfd", "pomp", "wirnik", "kawitac")
+FOULING_WORDS = ("foul", "exchanger", " hx", "resistance", "scal", "zanieczy", "wymienni")
+AMBIENT_WORDS = ("ambient", "outside", "outdoor", "heatwave", "heat wave", "temperature", "otoczen", "upał", "upal")
+
+PERCENT_PATTERN = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
+KILOWATT_PATTERN = re.compile(r"(\d+(?:[.,]\d+)?)\s*kw\b", re.IGNORECASE)
+CELSIUS_PATTERN = re.compile(r"(-?\d+(?:[.,]\d+)?)\s*°?\s*c\b", re.IGNORECASE)
+NEARBY_CHARS = 60
+
+
+@dataclass
+class LocalReply:
+    answer: str
+    tool_calls: list[dict] = field(default_factory=list)
+
+
+def classify_intent(message: str) -> str:
+    text = f" {message.lower()} "
+    for intent in INTENT_PRIORITY:
+        if any(keyword in text for keyword in INTENT_KEYWORDS[intent]):
+            return intent
+    if PERCENT_PATTERN.search(text) and any(word in text for word in PUMP_WORDS + FOULING_WORDS):
+        return "counterfactual"
+    return "help"
+
+
+def _number(raw: str) -> float:
+    return float(raw.replace(",", "."))
+
+
+def _distance_to(text: str, position: int, words: tuple[str, ...]) -> int:
+    distances = [abs(match.start() - position) for word in words for match in re.finditer(re.escape(word), text)]
+    return min(distances, default=10_000)
+
+
+def extract_counterfactual_args(message: str) -> dict:
+    text = message.lower()
+    args: dict = {}
+
+    for match in PERCENT_PATTERN.finditer(text):
+        value = _number(match.group(1))
+        to_pump = _distance_to(text, match.start(), PUMP_WORDS)
+        to_fouling = _distance_to(text, match.start(), FOULING_WORDS)
+        if min(to_pump, to_fouling) > NEARBY_CHARS:
+            continue
+        key = "pump_efficiency_drop_pct" if to_pump <= to_fouling else "hx_fouling_pct"
+        args.setdefault(key, value)
+
+    loads = [_number(m.group(1)) for m in KILOWATT_PATTERN.finditer(text)]
+    plausible_loads = [load for load in loads if 40.0 <= load <= 180.0]
+    if plausible_loads:
+        args["burst_level_kw"] = max(plausible_loads)
+
+    for match in CELSIUS_PATTERN.finditer(text):
+        if _distance_to(text, match.start(), AMBIENT_WORDS) <= NEARBY_CHARS:
+            args["ambient_c"] = _number(match.group(1))
+            break
+
+    if any(word in text for word in ("heatwave", "heat wave", "upał", "upal", "fala upał")):
+        args["heatwave"] = True
+    if "pump_efficiency_drop_pct" not in args and any(word in text for word in ("cavitation", "impeller", "kawitac")):
+        args["pump_efficiency_drop_pct"] = 25.0
+    if "hx_fouling_pct" not in args and any(word in text for word in ("foul", "zanieczy")):
+        args["hx_fouling_pct"] = 40.0
+    return args
+
+
+def _call(context: ToolContext, name: str, args: dict, trace: list[dict]) -> dict:
+    result, duration_ms = execute_tool(name, args, context)
+    trace.append({
+        "name": name,
+        "arguments": args,
+        "summary": summarize_tool_result(name, result),
+        "result": result,
+        "duration_ms": round(duration_ms, 1),
+    })
+    return result
+
+
+def _delta(faulted: float, nominal: float | None, unit: str, digits: int = 1) -> str:
+    if nominal is None:
+        return ""
+    return f" ({faulted - nominal:+.{digits}f} {unit} vs healthy)"
+
+
+def _render_counterfactual(result: dict) -> str:
+    spec = result["spec"]
+    faults = []
+    if spec["pump_efficiency_drop_pct"]:
+        faults.append(f"pump efficiency −{spec['pump_efficiency_drop_pct']:.0f} %")
+    if spec["hx_fouling_pct"]:
+        faults.append(f"HX fouling +{spec['hx_fouling_pct']:.0f} % resistance")
+    if spec["heatwave"]:
+        faults.append("heatwave to 38 °C")
+    title = ", ".join(faults) or "no faults"
+    lines = [
+        f"### Counterfactual — {title} during a {spec['burst_level_kw']:.0f} kW burst",
+        f"Closed-loop RK45 simulation, {spec['duration_s']:.0f} s, burst at t = {spec['burst_at_s']:.0f} s, "
+        f"ambient {spec['ambient_c']:.0f} °C.",
+        "",
+        "| Metric | Baseline PID | AI MPC |",
+        "|---|---|---|",
+    ]
+    runs = {name: data["faulted"] for name, data in result["results"].items()}
+    nominal = {name: data["nominal"] for name, data in result["results"].items()}
+
+    def row(label: str, render: Callable[[dict, dict | None], str]) -> str:
+        cells = [render(runs[name], nominal[name]) for name in ("baseline", "mpc") if name in runs]
+        return f"| {label} | " + " | ".join(cells) + " |"
+
+    lines.append(row("Peak junction", lambda r, n: f"{r['peak_t_chip_c']:.1f} °C"
+                     + _delta(r["peak_t_chip_c"], n["peak_t_chip_c"] if n else None, "K")))
+    lines.append(row("Min margin to throttling", lambda r, n: f"{r['min_margin_k']:.1f} K"))
+    lines.append(row("Throttling", lambda r, n: f"{r['throttle_s']:.0f} s" if r["throttle_s"] else "none"))
+    lines.append(row("Avg cooling power", lambda r, n: f"{r['average_cooling_kw']:.2f} kW"
+                     + _delta(r["average_cooling_kw"], n["average_cooling_kw"] if n else None, "kW", 2)))
+    lines.append(row("Avg pPUE", lambda r, n: f"{r['average_ppue']:.4f}"))
+    lines.append(row("Final flow", lambda r, n: f"{r['final_flow_lpm']:.0f} L/min @ {r['final_pump_speed'] * 100:.0f} % speed"))
+    lines.append(row("Spray water", lambda r, n: f"{r['water_l']:.1f} L"))
+
+    findings = []
+    for name, run in runs.items():
+        label = "Baseline" if name == "baseline" else "MPC"
+        if run["throttle_s"] > 0:
+            findings.append(f"- **{label} throttles** for {run['throttle_s']:.0f} s and loses "
+                            f"{run['lost_compute_kwh']:.2f} kWh of GPU work.")
+        if run["worst_flow_delivery_pct"] < 95.0:
+            findings.append(f"- {label}: the pump delivered only {run['worst_flow_delivery_pct']:.0f} % of the requested "
+                            "flow at some point — the VFD ran out of speed.")
+        healthy = nominal[name]
+        if healthy and spec["pump_efficiency_drop_pct"]:
+            flow_loss = 1.0 - run["final_flow_lpm"] / max(healthy["final_flow_lpm"], 1.0)
+            findings.append(f"- {label}: final flow {flow_loss * 100:.0f} % lower than with a healthy pump "
+                            f"(FDD estimates pump health at {run['pump_health_estimate']:.2f}).")
+    if "baseline" in runs and "mpc" in runs:
+        saving = 1.0 - runs["mpc"]["average_cooling_kw"] / max(runs["baseline"]["average_cooling_kw"], 1e-6)
+        findings.append(f"- MPC needs {saving * 100:.0f} % less cooling power than the baseline in this scenario while "
+                        f"keeping ≥ {runs['mpc']['min_margin_k']:.1f} K margin.")
+    if not any(run["throttle_s"] > 0 for run in runs.values()):
+        findings.append("- Neither controller reaches the 85 °C throttle point.")
+
+    lines += ["", "**Findings**", *findings, "", "**Recommended actions**"]
+    if spec["pump_efficiency_drop_pct"]:
+        lines.append("- Inspect suction pressure / NPSH and the impeller; keep the standby pump ready for full load.")
+    if spec["hx_fouling_pct"]:
+        lines.append("- Schedule an HX clean; until then run colder facility water to restore the CDU approach.")
+    if spec["heatwave"]:
+        lines.append("- Run the TCS loop warmer during the heatwave so the dry cooler can reject heat without spray.")
+    if not (spec["pump_efficiency_drop_pct"] or spec["hx_fouling_pct"] or spec["heatwave"]):
+        lines.append("- None required; the scenario is within design limits.")
+    return "\n".join(lines)
+
+
+def _render_diagnosis(result: dict) -> str:
+    lines = [f"### Fault diagnosis at t = {result['sim_time_s']:.0f} s",
+             f"Ambient {result['environment']['t_db_c']:.1f} °C, IT demand {result['environment']['it_demand_kw']:.0f} kW."]
+    for controller, findings in result["diagnosis"].items():
+        label = "Baseline PID" if controller == "baseline" else "AI MPC"
+        lines += ["", f"**{label}**"]
+        for finding in findings:
+            lines.append(f"- `{finding['fault']}` (confidence {finding['confidence']:.0%}): {finding['evidence']} "
+                         f"→ {finding['action']}")
+    injected = result["injected_scenario"]
+    lines += ["", f"_Ground truth injected in the twin: HX fouling {injected['hx_fouling'] * 100:.0f} %, "
+                  f"pump health {injected['pump_health'] * 100:.0f} %, heatwave {injected['heatwave']}._"]
+    return "\n".join(lines)
+
+
+def _render_status(result: dict) -> str:
+    base, mpc = result["controllers"]["baseline"], result["controllers"]["mpc"]
+    env = result["environment"]
+    lines = [
+        f"### Live status at t = {result['sim_time_s']:.0f} s",
+        f"IT demand {env['it_demand_kw']:.0f} kW, ambient {env['t_db_c']:.1f} °C (wet-bulb {env['t_wb_c']:.1f} °C).",
+        "",
+        "| | Baseline PID | AI MPC |",
+        "|---|---|---|",
+        f"| Junction / margin | {base['t_chip']:.1f} °C / {base['margin_k']:.1f} K | {mpc['t_chip']:.1f} °C / {mpc['margin_k']:.1f} K |",
+        f"| Supply / return | {base['t_supply']:.1f} / {base['t_return']:.1f} °C | {mpc['t_supply']:.1f} / {mpc['t_return']:.1f} °C |",
+        f"| Flow / Δp | {base['flow_lpm']:.0f} L/min / {base['dp_bar']:.2f} bar | {mpc['flow_lpm']:.0f} L/min / {mpc['dp_bar']:.2f} bar |",
+        f"| Cooling power | {base['cooling_kw']:.2f} kW | {mpc['cooling_kw']:.2f} kW |",
+        f"| pPUE / WUE | {base['ppue']:.4f} / {base['wue']:.2f} | {mpc['ppue']:.4f} / {mpc['wue']:.2f} |",
+        f"| Heat to district heating | {base['dh_kw']:.1f} kW | {mpc['dh_kw']:.1f} kW |",
+        f"| Net cost | ${base['cost_per_h']:.2f}/h | ${mpc['cost_per_h']:.2f}/h |",
+        "",
+        f"Session so far: MPC saved {result['session_totals']['cooling_energy_saving_pct']:.0f} % of cooling energy "
+        f"(${result['session_totals']['cost_saving']:.2f}).",
+    ]
+    return "\n".join(lines)
+
+
+def _render_pareto(result: dict) -> str:
+    knee = result["knee"]
+    if knee is None:
+        return "No design in the sweep keeps the junction below the throttle limit."
+    lines = [
+        f"### Pareto sweep — {result['n_points']} designs ({result['feasible_points']} feasible), "
+        f"{result['compute_s'] * 1000:.0f} ms",
+        f"Knee of the front: **{knee['flow_lpm']:.0f} L/min, cold-plate R ×{knee['r_scale']}, supply {knee['supply_c']:.0f} °C** "
+        f"→ peak junction {knee['peak_t_chip_c']:.1f} °C at {knee['cooling_kw']:.2f} kW total cooling.",
+        "",
+        "| Flow | R scale | Supply | Peak junction | Cooling | Δp |",
+        "|---|---|---|---|---|---|",
+    ]
+    lines += [f"| {p['flow_lpm']:.0f} L/min | ×{p['r_scale']} | {p['supply_c']:.0f} °C | {p['peak_t_chip_c']:.1f} °C | "
+              f"{p['cooling_kw']:.2f} kW | {p['dp_bar']:.2f} bar |" for p in result["frontier"][:8]]
+    return "\n".join(lines)
+
+
+HELP_TEXT = """I am the ThermoTwin copilot (offline deterministic mode — no LLM key configured). I can:
+
+- **Run counterfactuals** — *"What happens if pump efficiency drops by 30 % during a 150 kW burst?"*
+- **Diagnose faults** — *"Diagnose the current anomalies"*
+- **Summarise live telemetry** — *"What is the status right now?"*
+- **Explore the design space** — *"Show me the Pareto trade-off between flow and cooling power"*
+
+Every number I report comes from a fresh simulation or the live twin."""
+
+
+def answer(message: str, context: ToolContext) -> LocalReply:
+    intent = classify_intent(message)
+    trace: list[dict] = []
+    try:
+        if intent == "counterfactual":
+            result = _call(context, "run_counterfactual", extract_counterfactual_args(message), trace)
+            return LocalReply(_render_counterfactual(result), trace)
+        if intent == "diagnose":
+            return LocalReply(_render_diagnosis(_call(context, "diagnose_faults", {}, trace)), trace)
+        if intent == "pareto":
+            return LocalReply(_render_pareto(_call(context, "run_pareto_sweep", {}, trace)), trace)
+        if intent == "status":
+            return LocalReply(_render_status(_call(context, "get_live_telemetry", {}, trace)), trace)
+    except ToolError as error:
+        return LocalReply(f"I could not run that: {error}.", trace)
+    return LocalReply(HELP_TEXT, trace)
