@@ -1,0 +1,31 @@
+{
+  "name": "thermotwin-frontend",
+  "version": "0.1.0",
+  "description": "ThermoTwin AI mission-control UI (React + TypeScript + Vite + Tailwind + ECharts)",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "preview": "vite preview --port 4173"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "echarts": "^6.1.0",
+    "lucide-react": "^1.88.0",
+    "plotly.js-dist-min": "^4.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "private": true,
+  "type": "module"
+}

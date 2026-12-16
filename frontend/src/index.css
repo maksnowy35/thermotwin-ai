@@ -1,0 +1,127 @@
+@import "tailwindcss";
+
+/*
+  ISA-101 "high-performance HMI" palette: a quiet slate console where colour is earned.
+  Hue appears only for coolant temperature (diverging cold/hot around the design mean),
+  for the two controllers (validated categorical pair) and for abnormal states.
+*/
+@theme {
+  --font-sans: "Archivo Variable", ui-sans-serif, system-ui, sans-serif;
+
+  --color-graphite: #1a2027;
+  --color-panel: #222932;
+  --color-raised: #2b333d;
+  --color-line: #3a4450;
+  --color-ink: #dce2e9;
+  --color-muted: #8d98a6;
+  --color-faint: #5f6b79;
+
+  --color-baseline: #12a08f;
+  --color-mpc: #a985f5;
+
+  --color-cold: #3b82d6;
+  --color-neutral: #8b95a3;
+  --color-hot: #e4643b;
+
+  --color-warning: #e9a93a;
+  --color-critical: #ec5b5b;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-graphite);
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--color-ink);
+    background: var(--color-graphite);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+@layer components {
+  /* condensed tabular figures keep live readouts from jittering as digits change */
+  .readout {
+    font-stretch: 87%;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .panel {
+    background: var(--color-panel);
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
+  }
+
+  .slider {
+    width: 100%;
+    accent-color: var(--color-ink);
+  }
+}
+
+/* coolant motion on the P&ID: dash speed follows the real flow rate */
+@keyframes coolant-flow {
+  to {
+    stroke-dashoffset: -32;
+  }
+}
+
+.coolant-flow {
+  stroke-dasharray: 3 13;
+  animation: coolant-flow var(--flow-period, 1.2s) linear infinite;
+}
+
+@keyframes fan-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.fan-blades {
+  animation: fan-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coolant-flow,
+  .fan-blades {
+    animation: none;
+  }
+}
+
+.markdown table {
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  font-size: 12.5px;
+}
+
+.markdown th,
+.markdown td {
+  border-bottom: 1px solid var(--color-line);
+  padding: 4px 8px 4px 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown th {
+  color: var(--color-muted);
+  font-weight: 500;
+}
