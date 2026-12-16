@@ -1,10 +1,13 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
+import { CopilotDrawer } from "./components/CopilotDrawer";
+import { EventLog } from "./components/EventLog";
 import { KpiBoard } from "./components/KpiBoard";
+import { ParetoExplorer } from "./components/ParetoExplorer";
 import { PidDiagram } from "./components/PidDiagram";
 import { ScenarioPanel } from "./components/ScenarioPanel";
 import { TelemetryCharts } from "./components/TelemetryCharts";
-import { TopBar } from "./components/TopBar";
+import { TopBar, type Tab } from "./components/TopBar";
 import { useTwin } from "./hooks/useTwin";
 import { controllerLabel, fixed } from "./lib/format";
 import { LEGEND_STOPS, SCALE_MAX_C, SCALE_MIN_C } from "./lib/thermal";
@@ -84,6 +87,9 @@ function StatusScreen({ title, detail, onRetry }: { title: string; detail: strin
 
 export default function App() {
   const twin = useTwin();
+  const [tab, setTab] = useState<Tab>("live");
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const closeCopilot = useCallback(() => setCopilotOpen(false), []);
   const { frame } = twin;
 
   let content;
@@ -102,6 +108,10 @@ export default function App() {
         detail="The first visit after a server start computes the steady state of both plants, which takes a few seconds."
       />
     );
+  } else if (tab === "pareto") {
+    content = <ParetoExplorer />;
+  } else if (tab === "events") {
+    content = <EventLog events={twin.events} />;
   } else {
     content = (
       <div className="grid gap-4 lg:grid-cols-[268px_minmax(0,1fr)] 2xl:grid-cols-[268px_minmax(0,1fr)_380px]">
@@ -124,8 +134,16 @@ export default function App() {
 
   return (
     <div className="min-h-screen">
-      <TopBar frame={frame} connection={twin.connection} />
+      <TopBar
+        tab={tab}
+        onTab={setTab}
+        frame={frame}
+        connection={twin.connection}
+        eventCount={twin.events.filter((event) => event.state === "raised").length}
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
       <main className="mx-auto max-w-[1880px] px-4 py-4 lg:px-6">{content}</main>
+      <CopilotDrawer open={copilotOpen} sessionId={twin.sessionId} onClose={closeCopilot} />
     </div>
   );
 }
