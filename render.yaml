@@ -1,0 +1,19 @@
+# Render Blueprint: New > Blueprint > pick this repository. The free plan has 512 MB RAM and a
+# fraction of a CPU and sleeps after 15 minutes idle; the stream governor slows simulated time
+# instead of lagging when the CPU budget runs out.
+services:
+  - type: web
+    name: thermotwin-ai
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: MAX_SESSIONS
+        value: "6"
+      - key: DEFAULT_SPEED
+        value: "10"
+      - key: COPILOT_PROVIDER
+        value: auto
+      - key: ANTHROPIC_API_KEY
+        sync: false
