@@ -13,6 +13,8 @@ PA_PER_BAR = 1.0e5
 @dataclass(frozen=True)
 class RackParams:
     n_packages: int = 72
+    # 18 compute trays of 4 accelerators, fed in parallel from the rack manifolds
+    n_trays: int = 18
     nameplate_power_w: float = 150e3
     # die + HBM + substrate + lid + copper cold-plate base of one accelerator package
     package_heat_capacity_j_per_k: float = 800.0
@@ -45,6 +47,24 @@ class HydraulicParams:
     pipe_inner_diameter_m: float = 0.0627
     pipe_equivalent_length_m: float = 45.0
     pipe_roughness_m: float = 4.5e-5
+
+
+@dataclass(frozen=True)
+class ManifoldParams:
+    """Vertical supply and return headers of the rack and the tray branches between them."""
+
+    # "U": supply enters and return leaves at the bottom; "Z": return leaves at the top
+    layout: str = "U"
+    header_inner_diameter_m: float = 0.042
+    tray_pitch_m: float = 0.0889  # 2U
+    header_roughness_m: float = 1.5e-6  # drawn stainless tube
+    # static pressure regain where the supply header slows down after each branch, share of Δ(ρW²/2)
+    dividing_regain: float = 0.8
+    # branch inflow enters the return header without axial momentum: ideal momentum balance gives 2 Δ(ρW²/2)
+    combining_loss: float = 2.0
+    # quick disconnects, hoses and tray plumbing in series with the cold plates, at the per-tray reference
+    # flow; the headers make up the rest of the lumped `manifolds_dp_ref_pa`
+    branch_local_dp_ref_pa: float = 0.36e5
 
 
 @dataclass(frozen=True)
@@ -127,6 +147,7 @@ class EconomicParams:
 class TwinParams:
     rack: RackParams = field(default_factory=RackParams)
     hydraulics: HydraulicParams = field(default_factory=HydraulicParams)
+    manifold: ManifoldParams = field(default_factory=ManifoldParams)
     pump: PumpParams = field(default_factory=PumpParams)
     cdu_hx: CduHxParams = field(default_factory=CduHxParams)
     facility: FacilityParams = field(default_factory=FacilityParams)
