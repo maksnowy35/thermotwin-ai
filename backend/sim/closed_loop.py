@@ -17,7 +17,8 @@ from control.supervisor import SupervisorContext
 from physics.cold_plate import steady_junction_temperature
 from physics.hydraulics import PumpPower, pump_power, solve_operating_point, speed_for_flow, tcs_pressure_drop
 from physics.kpis import CoolingPower, Kpis, compute_kpis
-from physics.loop_model import LoopAlgebraics, LoopInputs, LoopModel
+from physics.loop_model import LoopAlgebraics, LoopInputs, LoopModel, LoopTemperatures
+from physics.manifold import tray_flow_fractions
 from physics.params import LPM_PER_M3_S, PA_PER_BAR, TwinParams
 from physics.properties import PG30
 from sim.fdd import FaultDetector, FddSignals
@@ -77,7 +78,7 @@ class ClosedLoopPlant:
         self.fdd = FaultDetector(params, supervisor.name)
         self.totals = RunningTotals()
         self.t_s = 0.0
-        self.state = np.zeros(9)
+        self.state = self.model.initial_state(0.0, 0.0, 0.0, 0.0)
         self.regulatory: RegulatoryLayer | None = None
         self.setpoints: Setpoints = supervisor.initial_setpoints()
         self.inputs: LoopInputs | None = None
@@ -161,12 +162,14 @@ class ClosedLoopPlant:
         actuation = self.regulatory.update(measured, self.setpoints, dt)
 
         health = scenario.pump_health
-        t_mean = 0.5 * (self.state[1] + self.state[2])
+        temps = self.temperatures
+        t_mean = 0.5 * (temps.return_c + temps.supply_c)
         self.pump_speed = actuation.pump_speed
         self.valve_position = actuation.valve_position
         self.flow_m3_s = solve_operating_point(self.pump_speed, health, t_mean, params.hydraulics, params.pump)
         self.dp_pa = float(tcs_pressure_drop(self.flow_m3_s, t_mean, params.hydraulics).total_pa)
         self.pump = pump_power(self.flow_m3_s, self.dp_pa, self.pump_speed, health, params.pump)
+        tray_shares = tray_flow_fractions(params, self.flow_m3_s * LPM_PER_M3_S, t_mean)
 
         self.inputs = LoopInputs(
             it_demand_w=scenario.it_demand_w(t_scenario),
@@ -177,6 +180,7 @@ class ClosedLoopPlant:
             t_wet_bulb_c=t_wb,
             tcs_pump_shaft_w=self.pump.shaft_w,
             hx_fouling=scenario.hx_fouling,
+            tray_flow_fractions=tray_shares,
         )
         self.state = self.model.integrate(self.state, dt, self.inputs)
         self.t_s += dt
@@ -197,14 +201,20 @@ class ClosedLoopPlant:
             estimates=self.fdd.estimates(),
         )
 
+    @property
+    def temperatures(self) -> LoopTemperatures:
+        return self.model.temperatures(self.state)
+
     def _measurements(self) -> Measurements:
         assert self.alg is not None
+        temps = self.temperatures
         return Measurements(
             t_s=self.t_s,
-            t_chip_c=float(self.state[0]),
-            t_return_c=float(self.state[1]),
-            t_supply_c=float(self.state[2]),
-            t_facility_c=float(self.state[3]),
+            # every accelerator reports its own junction temperature; protection works on the hottest
+            t_chip_c=temps.chip_max_c,
+            t_return_c=temps.return_c,
+            t_supply_c=temps.supply_c,
+            t_facility_c=temps.facility_c,
             t_facility_return_c=self.alg.t_facility_return_c,
             flow_lpm=self.flow_m3_s * LPM_PER_M3_S,
             dp_bar=self.dp_pa / PA_PER_BAR,
@@ -232,7 +242,7 @@ class ClosedLoopPlant:
             cooling=self._cooling_power(),
             recovered_heat_w=float(self.alg.plant.district_heating_w),
             water_l_per_h=float(self.alg.plant.water_l_per_h),
-            t_chip_c=float(self.state[0]),
+            t_chip_c=self.temperatures.chip_max_c,
             rack=self.params.rack,
             economics=self.params.economics,
         )
@@ -255,16 +265,17 @@ class ClosedLoopPlant:
         if self.alg.throttle < 0.999:
             totals.throttle_s += dt
         totals.lost_compute_kwh += (self.inputs.it_demand_w - self.alg.it_power_w) / 1e3 * hours
-        totals.peak_t_chip_c = max(totals.peak_t_chip_c, float(self.state[0]))
+        totals.peak_t_chip_c = max(totals.peak_t_chip_c, self.temperatures.chip_max_c)
         totals.min_margin_k = min(totals.min_margin_k, self.kpis.thermal_margin_k)
 
     def _fdd_signals(self) -> FddSignals:
         assert self.alg is not None and self.kpis is not None
+        temps = self.temperatures
         return FddSignals(
             q_hx_w=self.alg.q_hx_w,
-            t_return_c=float(self.state[1]),
+            t_return_c=temps.return_c,
             t_hx_hot_out_c=self.alg.t_hx_hot_out_c,
-            t_facility_c=float(self.state[3]),
+            t_facility_c=temps.facility_c,
             t_hx_cold_out_c=self.alg.t_hx_cold_out_c,
             mass_flow_kg_s=self.alg.mass_flow_kg_s,
             hx_cold_flow_kg_s=self.alg.hx_cold_flow_kg_s,
@@ -274,7 +285,7 @@ class ClosedLoopPlant:
             thermal_margin_k=self.kpis.thermal_margin_k,
             throttle=self.alg.throttle,
             chiller_saturated=bool(self.alg.plant.chiller_saturated),
-            supply_deviation_k=float(self.state[2]) - self.setpoints.supply_c,
+            supply_deviation_k=temps.supply_c - self.setpoints.supply_c,
             wue_l_per_kwh=self.kpis.wue_l_per_kwh,
         )
 
@@ -282,18 +293,23 @@ class ClosedLoopPlant:
     def telemetry(self, include_plan: bool = True) -> dict:
         assert self.alg is not None and self.kpis is not None and self.inputs is not None
         alg, kpis, plant = self.alg, self.kpis, self.alg.plant
+        temps = self.temperatures
         cooling = self._cooling_power()
         estimates = self.fdd.estimates()
+        tray_flow = alg.tray_flow_lpm
+        mean_tray_flow = float(tray_flow.mean())
         # water temperatures between the plant stages, from the same energy balance the plant uses
         facility_capacity_kw_per_k = self.model.facility_flow_kg_s * 4.18
         t_after_dh = alg.t_facility_return_c - float(plant.district_heating_w) / 1e3 / facility_capacity_kw_per_k
         t_after_dry = t_after_dh - float(plant.dry_cooler_w) / 1e3 / facility_capacity_kw_per_k
         data = {
-            "t_chip": _rounded(self.state[0], 2),
-            "t_return": _rounded(self.state[1], 2),
-            "t_supply": _rounded(self.state[2], 2),
+            # hottest accelerator in the rack (what throttles first); the mean is the rack-lumped view
+            "t_chip": _rounded(temps.chip_max_c, 2),
+            "t_chip_mean": _rounded(temps.chip_mean_c, 2),
+            "t_return": _rounded(temps.return_c, 2),
+            "t_supply": _rounded(temps.supply_c, 2),
             "t_supply_sp": _rounded(self.setpoints.supply_c, 2),
-            "t_facility": _rounded(self.state[3], 2),
+            "t_facility": _rounded(temps.facility_c, 2),
             "t_facility_return": _rounded(alg.t_facility_return_c, 2),
             "t_plant_sp": _rounded(self.setpoints.plant_supply_c, 2),
             "t_after_dh": _rounded(t_after_dh, 2),
@@ -328,6 +344,14 @@ class ClosedLoopPlant:
             "co2_kg_h": _rounded(kpis.co2_kg_per_h, 3),
             "fouling_est": _rounded(estimates.hx_fouling, 3),
             "pump_health_est": _rounded(estimates.pump_health, 3),
+            # trays are numbered from the bottom of the rack, starting at 1
+            "tray_t_chip": [round(float(v), 2) for v in temps.chip_c],
+            "tray_t_out": [round(float(v), 2) for v in alg.tray_outlet_c],
+            "tray_flow_lpm": [round(float(v), 2) for v in tray_flow],
+            "tray_throttle": [round(float(v), 3) for v in alg.tray_throttle],
+            "hottest_tray": int(np.argmax(temps.chip_c)) + 1,
+            "hotspot_k": _rounded(temps.chip_max_c - float(np.median(temps.chip_c)), 2),
+            "flow_spread_pct": _rounded(100.0 * (tray_flow.max() - tray_flow.min()) / max(mean_tray_flow, 1e-9), 2),
             "supervisor": self.supervisor.describe(),
             "totals": self.totals.to_dict(),
         }

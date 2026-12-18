@@ -1,7 +1,9 @@
-"""Rack-equivalent cold-plate model.
+"""Cold-plate thermal model, per rack and per compute tray.
 
-72 identical packages in parallel collapse exactly into one node with 72x the heat capacity,
-conductance and flow, so the lumped junction temperature is the per-package one.
+Identical packages in parallel collapse exactly into one node with n times the heat capacity,
+conductance and flow, so a lumped junction temperature is the per-package one. The rack-level
+functions describe all 72 packages at equal flow; `tray_conductance` describes one tray of 4 at
+whatever flow share the manifolds give it.
 """
 
 import numpy as np
@@ -37,6 +39,25 @@ def rack_conductance(
 ) -> FloatOrArray:
     """Junction-to-coolant conductance of the whole rack, W/K."""
     return rack.n_packages / package_resistance(rack_flow_lpm, rack, cold_plate_r_scale)
+
+
+def tray_conductance(
+    tray_flow_lpm: ArrayLike,
+    rack: RackParams,
+    blockage: ArrayLike = 0.0,
+    cold_plate_r_scale: ArrayLike = 1.0,
+) -> FloatOrArray:
+    """Junction-to-coolant conductance of one tray, W/K.
+
+    `blockage` is the blocked share b of the micro-channels. The open channels keep (1 - b) of the
+    wetted area but carry the whole tray flow faster; with h ~ v^n the convective conductance at
+    equal tray flow scales as (1 - b)^(1 - n).
+    """
+    open_share = 1.0 - np.asarray(blockage, dtype=float)
+    r_scale = np.asarray(cold_plate_r_scale) / open_share ** (1.0 - rack.convection_flow_exponent)
+    # package_resistance works with the rack-level flow ratio; a tray at q sees what a rack at n_trays*q would
+    equivalent_rack_flow = np.asarray(tray_flow_lpm, dtype=float) * rack.n_trays
+    return (rack.n_packages / rack.n_trays) / package_resistance(equivalent_rack_flow, rack, r_scale)
 
 
 def cold_plate_effectiveness(conductance_w_per_k: ArrayLike, capacity_rate_w_per_k: ArrayLike) -> FloatOrArray:

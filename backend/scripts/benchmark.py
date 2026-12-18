@@ -43,7 +43,7 @@ def transient_energy_closure() -> float:
         inputs = LoopInputs(it_w, 230.0 / 60_000.0, valve, 28.0, t_db, float(wet_bulb_stull(t_db, 40.0)), 1050.0)
         for _ in range(300):
             state = model.integrate(state, 1.0, inputs)
-    e_it, e_pump, _, e_rejected, e_fws = state[4:]
+    e_it, e_pump, _, e_rejected, e_fws = model.energies(state)
     stored = model.stored_energy_j(state) - model.stored_energy_j(start)
     return abs(e_it + e_pump + e_fws - e_rejected - stored) / (e_it + e_pump)
 

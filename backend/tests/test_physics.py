@@ -1,5 +1,7 @@
 """Physics verification: conservation, ε-NTU bounds, monotonicity, property sanity."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from hypothesis import given, settings
@@ -15,6 +17,7 @@ from physics.hydraulics import (
     tcs_pressure_drop,
 )
 from physics.loop_model import LoopInputs, LoopModel
+from physics.manifold import tray_flow_fractions
 from physics.params import DEFAULT_PARAMS, LPM_PER_M3_S
 from physics.plant import facility_plant
 from physics.properties import PG30, WATER
@@ -74,11 +77,12 @@ def steady(model):
 class TestSteadyStateEnergyBalance:
     def test_state_is_actually_steady(self, model, steady):
         state, inputs, _ = steady
-        assert np.max(np.abs(model.derivatives(0.0, state, inputs)[:4])) < 1e-6
+        assert np.max(np.abs(model.derivatives(0.0, state, inputs)[: model.i_energy])) < 1e-6
 
-    def test_rack_heat_equals_m_cp_delta_t(self, steady):
+    def test_rack_heat_equals_m_cp_delta_t(self, model, steady):
         state, _, alg = steady
-        t_return, t_supply = state[1], state[2]
+        temps = model.temperatures(state)
+        t_return, t_supply = temps.return_c, temps.supply_c
         mean_cp = float(PG30.specific_heat(0.5 * (t_return + t_supply)))
         q_advected = alg.mass_flow_kg_s * mean_cp * (t_return - t_supply)
         assert relative_error(q_advected, alg.it_power_w) < ENERGY_TOLERANCE
@@ -90,7 +94,7 @@ class TestSteadyStateEnergyBalance:
     def test_facility_side_carries_cdu_duty(self, model, steady):
         state, _, alg = steady
         cw = model.facility_flow_kg_s * WATER.specific_heat_j_per_kg_k
-        q_water = cw * (alg.t_facility_return_c - state[3])
+        q_water = cw * (alg.t_facility_return_c - model.temperatures(state).facility_c)
         assert relative_error(q_water, alg.q_hx_w) < ENERGY_TOLERANCE
 
     def test_plant_rejects_cdu_duty_plus_facility_pump_work(self, model, steady):
@@ -103,10 +107,10 @@ class TestSteadyStateEnergyBalance:
         heat_in = alg.it_power_w + inputs.tcs_pump_shaft_w + model.fws_pump_shaft_w
         assert relative_error(float(alg.plant.rejected_w), heat_in) < ENERGY_TOLERANCE
 
-    def test_coolant_never_hotter_than_chip(self, steady):
+    def test_coolant_never_hotter_than_chip(self, model, steady):
         state, _, _ = steady
-        t_chip, t_return, t_supply, _ = state[:4]
-        assert t_supply < t_return < t_chip
+        temps = model.temperatures(state)
+        assert temps.supply_c < temps.return_c < temps.chip_c.min()
 
 
 def test_transient_energy_bookkeeping_closes(model):
@@ -123,15 +127,76 @@ def test_transient_energy_bookkeeping_closes(model):
         for _ in range(300):
             state = model.integrate(state, 1.0, inputs)
 
-    e_it, e_tcs_pump, e_hx, e_rejected, e_fws_pump = state[4:]
+    e_it, e_tcs_pump, e_hx, e_rejected, e_fws_pump = model.energies(state)
     delta_stored = model.stored_energy_j(state) - model.stored_energy_j(start)
     imbalance = (e_it + e_tcs_pump + e_fws_pump) - e_rejected - delta_stored
     assert abs(imbalance) / (e_it + e_tcs_pump) < ENERGY_TOLERANCE
 
     # the TCS loop alone must close too: IT heat + pump work - CDU duty = ΔU of rack-side masses
-    tcs_stored_delta = delta_stored - model.facility_capacity_j_per_k * (state[3] - start[3])
+    end, begin = model.temperatures(state), model.temperatures(start)
+    tcs_stored_delta = delta_stored - model.facility_capacity_j_per_k * (end.facility_c - begin.facility_c)
     assert abs(e_it + e_tcs_pump - e_hx - tcs_stored_delta) / e_it < ENERGY_TOLERANCE
-    assert abs(state[0] - start[0]) > 1.0  # the run really was transient
+    assert abs(end.chip_mean_c - begin.chip_mean_c) > 1.0  # the run really was transient
+
+
+def blocked_tray(tray: int, share: float) -> np.ndarray:
+    blockage = np.zeros(DEFAULT_PARAMS.rack.n_trays)
+    blockage[tray] = share
+    return blockage
+
+
+class TestTrayResolution:
+    def test_equal_trays_reproduce_the_lumped_rack(self, model):
+        single = LoopModel(replace(DEFAULT_PARAMS, rack=replace(DEFAULT_PARAMS.rack, n_trays=1)), rtol=1e-9)
+        resolved, lumped = model.initial_state(45.0, 36.0, 30.0, 27.0), single.initial_state(45.0, 36.0, 30.0, 27.0)
+        for inputs in (make_inputs(it_w=85e3, valve=0.7), make_inputs(it_w=150e3, flow_lpm=170.0)):
+            for _ in range(150):
+                resolved = model.integrate(resolved, 1.0, inputs)
+                lumped = single.integrate(lumped, 1.0, inputs)
+        a, b = model.temperatures(resolved), single.temperatures(lumped)
+        assert np.allclose(a.chip_c, b.chip_c[0], atol=1e-6)
+        assert (a.return_c, a.supply_c, a.facility_c) == pytest.approx((b.return_c, b.supply_c, b.facility_c), abs=1e-6)
+        assert np.allclose(model.energies(resolved), single.energies(lumped), rtol=1e-9)
+
+    def test_energy_closes_with_uneven_shares_and_a_blocked_plate(self, model):
+        blockage = blocked_tray(11, 0.5)
+        shares = tray_flow_fractions(DEFAULT_PARAMS, 230.0, 38.0, "U", tuple(blockage))
+        start = model.initial_state(45.0, 36.0, 30.0, 27.0)
+        state = start.copy()
+        for it_w in (85e3, 150e3):
+            inputs = replace(make_inputs(it_w=it_w), tray_flow_fractions=shares, tray_blockage=blockage)
+            for _ in range(300):
+                state = model.integrate(state, 1.0, inputs)
+        e_it, e_tcs_pump, _, e_rejected, e_fws_pump = model.energies(state)
+        delta_stored = model.stored_energy_j(state) - model.stored_energy_j(start)
+        assert abs(e_it + e_tcs_pump + e_fws_pump - e_rejected - delta_stored) / e_it < ENERGY_TOLERANCE
+
+    def test_tray_outlets_mix_to_the_return_temperature(self, model):
+        shares = tray_flow_fractions(DEFAULT_PARAMS, 230.0, 38.0, "Z")
+        inputs = replace(make_inputs(), tray_flow_fractions=shares)
+        state = run_to_steady_state(model, inputs)
+        alg = model.algebraics(state, inputs)
+        mixed = PG30.temperature_from_enthalpy(np.dot(shares, PG30.enthalpy(alg.tray_outlet_c)))
+        assert float(mixed) == pytest.approx(model.temperatures(state).return_c, abs=1e-6)
+
+    def test_blocked_plate_makes_its_tray_the_hot_spot_and_only_it_throttles(self, model):
+        blockage = blocked_tray(11, 0.5)
+        shares = tray_flow_fractions(DEFAULT_PARAMS, 230.0, 38.0, "U", tuple(blockage))
+        inputs = replace(make_inputs(plant_setpoint_c=35.0), tray_flow_fractions=shares, tray_blockage=blockage)
+        state = run_to_steady_state(model, inputs)
+        chip = model.temperatures(state).chip_c
+        throttle = model.algebraics(state, inputs).tray_throttle
+        assert int(np.argmax(chip)) == 11
+        assert chip[11] - np.median(chip) > 8.0
+        assert throttle[11] < 0.99
+        assert np.all(np.delete(throttle, 11) == 1.0)
+
+    def test_clean_u_rack_runs_warmest_at_the_top(self, model):
+        shares = tray_flow_fractions(DEFAULT_PARAMS, 230.0, 38.0, "U")
+        state = run_to_steady_state(model, replace(make_inputs(), tray_flow_fractions=shares))
+        chip = model.temperatures(state).chip_c
+        assert int(np.argmax(chip)) == DEFAULT_PARAMS.rack.n_trays - 1
+        assert 0.0 < chip.max() - chip.mean() < 1.0
 
 
 class TestEffectivenessNtu:
@@ -181,22 +246,23 @@ def flow_sweep(model):
 
 
 class TestMonotonicity:
-    def test_higher_flow_reduces_rack_delta_t(self, flow_sweep):
-        delta_t = [state[1] - state[2] for _, state in flow_sweep]
-        assert np.all(np.diff(delta_t) < 0.0)
+    def test_higher_flow_reduces_rack_delta_t(self, model, flow_sweep):
+        temps = [model.temperatures(state) for _, state in flow_sweep]
+        assert np.all(np.diff([t.return_c - t.supply_c for t in temps]) < 0.0)
 
-    def test_higher_flow_reduces_junction_rise_over_inlet(self, flow_sweep):
-        junction_rise = [state[0] - state[2] for _, state in flow_sweep]
-        assert np.all(np.diff(junction_rise) < 0.0)
+    def test_higher_flow_reduces_junction_rise_over_inlet(self, model, flow_sweep):
+        temps = [model.temperatures(state) for _, state in flow_sweep]
+        assert np.all(np.diff([t.chip_max_c - t.supply_c for t in temps]) < 0.0)
 
     def test_steady_junction_formula_matches_ode(self, model, flow_sweep):
         flow_lpm, state = flow_sweep[2]
         inputs = make_inputs(it_w=120e3, flow_lpm=flow_lpm)
         mass_flow = model.algebraics(state, inputs).mass_flow_kg_s
+        temps = model.temperatures(state)
         predicted = steady_junction_temperature(
-            120e3, state[2], mass_flow, PG30.specific_heat(state[2]), flow_lpm, DEFAULT_PARAMS.rack
+            120e3, temps.supply_c, mass_flow, PG30.specific_heat(temps.supply_c), flow_lpm, DEFAULT_PARAMS.rack
         )
-        assert float(predicted) == pytest.approx(state[0], abs=0.01)
+        assert float(predicted) == pytest.approx(temps.chip_max_c, abs=0.01)
 
     def test_pump_power_grows_with_flow(self):
         params = DEFAULT_PARAMS

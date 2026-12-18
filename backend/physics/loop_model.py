@@ -4,8 +4,15 @@ Actuator commands (pump flow, valve, plant setpoint) are held constant over one 
 interval (zero-order hold), exactly as a PLC would apply them; the plant physics in between is
 continuous and integrated by scipy's adaptive Dormand-Prince RK45.
 
-Besides the four temperatures the state carries five energy accumulators. They cost nothing
-to integrate and let the tests prove that IT heat + pump work - rejected heat = stored energy.
+The rack is resolved per compute tray: every tray has its own junction node, its share of the rack
+flow (from the manifold network), its own cold-plate condition and its own DVFS throttling, and all
+tray outlets mix in the return header. With one tray, or with equal shares and clean cold plates,
+the equations reduce exactly to the rack-lumped model.
+
+Besides the temperatures the state carries five energy accumulators. They cost nothing to
+integrate and let the tests prove that IT heat + pump work - rejected heat = stored energy.
+
+State layout for n trays: [tray junctions (n), return, supply, facility, energies (5)].
 """
 
 import logging
@@ -16,9 +23,9 @@ from scipy.integrate import solve_ivp
 
 from physics.cold_plate import (
     cold_plate_effectiveness,
-    rack_conductance,
     rack_heat_capacity,
     throttle_fraction,
+    tray_conductance,
 )
 from physics.heat_exchanger import cdu_hx_ua, counterflow_duty
 from physics.params import LPM_PER_M3_S, TwinParams
@@ -27,18 +34,8 @@ from physics.properties import PG30, WATER
 
 logger = logging.getLogger(__name__)
 
-STATE_NAMES = (
-    "t_chip_c",
-    "t_return_c",
-    "t_supply_c",
-    "t_facility_c",
-    "e_it_j",
-    "e_tcs_pump_j",
-    "e_hx_j",
-    "e_rejected_j",
-    "e_fws_pump_j",
-)
-N_TEMPERATURES = 4
+FLUID_NODES = ("t_return_c", "t_supply_c", "t_facility_c")
+ENERGY_NAMES = ("e_it_j", "e_tcs_pump_j", "e_hx_j", "e_rejected_j", "e_fws_pump_j")
 MIN_MASS_FLOW_KG_S = 1e-6
 
 
@@ -55,11 +52,32 @@ class LoopInputs:
     tcs_pump_shaft_w: float
     hx_fouling: float = 0.0
     cold_plate_r_scale: float = 1.0
+    # share of the rack flow each tray receives (manifold network); None means equal shares
+    tray_flow_fractions: np.ndarray | None = None
+    # blocked share of the cold-plate micro-channels per tray; None means clean plates
+    tray_blockage: np.ndarray | None = None
+
+
+@dataclass(frozen=True)
+class LoopTemperatures:
+    chip_c: np.ndarray
+    return_c: float
+    supply_c: float
+    facility_c: float
+
+    @property
+    def chip_max_c(self) -> float:
+        return float(self.chip_c.max())
+
+    @property
+    def chip_mean_c(self) -> float:
+        return float(self.chip_c.mean())
 
 
 @dataclass(frozen=True)
 class LoopAlgebraics:
     it_power_w: float
+    # share of the demanded IT power the rack keeps after per-tray DVFS throttling
     throttle: float
     mass_flow_kg_s: float
     q_cold_plate_w: float
@@ -72,6 +90,12 @@ class LoopAlgebraics:
     t_hx_cold_out_c: float
     t_facility_return_c: float
     plant: PlantOutput
+    tray_it_power_w: np.ndarray
+    tray_throttle: np.ndarray
+    tray_q_w: np.ndarray
+    tray_flow_lpm: np.ndarray
+    # coolant leaving each tray, before the return header mixes them
+    tray_outlet_c: np.ndarray
 
 
 class LoopModel:
@@ -81,7 +105,17 @@ class LoopModel:
         rack = params.rack
         rho_ref = float(PG30.density(params.hydraulics.t_ref_c))
 
+        self.n_trays = rack.n_trays
+        self.i_return = self.n_trays
+        self.i_supply = self.n_trays + 1
+        self.i_facility = self.n_trays + 2
+        self.i_energy = self.n_trays + len(FLUID_NODES)
+        self.n_states = self.i_energy + len(ENERGY_NAMES)
+
         self.chip_capacity_j_per_k = rack_heat_capacity(rack)
+        self.tray_capacity_j_per_k = self.chip_capacity_j_per_k / self.n_trays
+        self.equal_shares = np.full(self.n_trays, 1.0 / self.n_trays)
+        self.clean_plates = np.zeros(self.n_trays)
         # fluid masses are fixed; thermal expansion is taken by the expansion tank
         self.return_mass_kg = rho_ref * rack.return_volume_l / 1000.0
         self.supply_mass_kg = rho_ref * rack.supply_volume_l / 1000.0
@@ -91,27 +125,56 @@ class LoopModel:
         self.facility_flow_kg_s = params.facility.water_flow_kg_s
         self.fws_pump_shaft_w, self.fws_pump_electrical_w = facility_pump_power(params.facility)
         # temperatures to 1e-5 K, energy accumulators to 1 J (they reach 1e8-1e9 J)
-        self.atol = np.array([1e-5] * N_TEMPERATURES + [1.0] * (len(STATE_NAMES) - N_TEMPERATURES))
+        self.atol = np.array([1e-5] * self.i_energy + [1.0] * len(ENERGY_NAMES))
 
-    @staticmethod
-    def initial_state(t_chip_c: float, t_return_c: float, t_supply_c: float, t_facility_c: float) -> np.ndarray:
-        state = np.zeros(len(STATE_NAMES))
-        state[:N_TEMPERATURES] = (t_chip_c, t_return_c, t_supply_c, t_facility_c)
+    # --- state helpers ------------------------------------------------------------------------
+    def state_names(self) -> tuple[str, ...]:
+        trays = ("t_chip_c",) if self.n_trays == 1 else tuple(f"t_chip_tray{i + 1}_c" for i in range(self.n_trays))
+        return trays + FLUID_NODES + ENERGY_NAMES
+
+    def initial_state(
+        self, t_chip_c: float | np.ndarray, t_return_c: float, t_supply_c: float, t_facility_c: float
+    ) -> np.ndarray:
+        state = np.zeros(self.n_states)
+        state[: self.n_trays] = t_chip_c
+        state[self.i_return : self.i_energy] = (t_return_c, t_supply_c, t_facility_c)
         return state
 
+    def temperatures(self, state: np.ndarray) -> LoopTemperatures:
+        return LoopTemperatures(
+            chip_c=state[: self.n_trays],
+            return_c=float(state[self.i_return]),
+            supply_c=float(state[self.i_supply]),
+            facility_c=float(state[self.i_facility]),
+        )
+
+    def energies(self, state: np.ndarray) -> np.ndarray:
+        """IT heat, TCS pump work, CDU duty, rejected heat, facility pump work (J since the start)."""
+        return state[self.i_energy :]
+
+    # --- physics --------------------------------------------------------------------------------
     def algebraics(self, state: np.ndarray, inputs: LoopInputs) -> LoopAlgebraics:
         params = self.params
-        t_chip, t_return, t_supply, t_facility = (float(v) for v in state[:N_TEMPERATURES])
+        chip = state[: self.n_trays]
+        t_return, t_supply, t_facility = (float(v) for v in state[self.i_return : self.i_energy])
+        shares = self.equal_shares if inputs.tray_flow_fractions is None else inputs.tray_flow_fractions
+        blockage = self.clean_plates if inputs.tray_blockage is None else inputs.tray_blockage
 
-        throttle = float(throttle_fraction(t_chip, params.rack))
-        it_power = inputs.it_demand_w * throttle
+        tray_throttle = np.asarray(throttle_fraction(chip, params.rack))
+        tray_power = inputs.it_demand_w / self.n_trays * tray_throttle
+        it_power = float(tray_power.sum())
 
         mass_flow = max(float(PG30.density(t_supply)) * inputs.flow_m3_s, MIN_MASS_FLOW_KG_S)
-        flow_lpm = inputs.flow_m3_s * LPM_PER_M3_S
-        capacity_in = mass_flow * float(PG30.specific_heat(t_supply))
-        conductance = float(rack_conductance(flow_lpm, params.rack, inputs.cold_plate_r_scale))
-        eps_cold_plate = float(cold_plate_effectiveness(conductance, capacity_in))
-        q_cold_plate = eps_cold_plate * capacity_in * (t_chip - t_supply)
+        cp_supply = float(PG30.specific_heat(t_supply))
+        tray_mass_flow = mass_flow * shares
+        tray_capacity_rate = tray_mass_flow * cp_supply
+        tray_flow_lpm = inputs.flow_m3_s * LPM_PER_M3_S * shares
+        conductance = tray_conductance(tray_flow_lpm, params.rack, blockage, inputs.cold_plate_r_scale)
+        tray_eps = np.asarray(cold_plate_effectiveness(conductance, tray_capacity_rate))
+        tray_q = tray_eps * tray_capacity_rate * (chip - t_supply)
+        q_cold_plate = float(tray_q.sum())
+        h_supply = float(PG30.enthalpy(t_supply))
+        tray_outlet = PG30.temperature_from_enthalpy(h_supply + tray_q / np.maximum(tray_mass_flow, 1e-12))
 
         valve = min(max(inputs.valve_position, params.cdu_hx.min_valve_position), 1.0)
         hx_cold_flow = valve * self.facility_flow_kg_s
@@ -135,12 +198,14 @@ class LoopModel:
             self.facility_flow_kg_s,
             params,
         )
+        demand = max(inputs.it_demand_w, 1e-9)
         return LoopAlgebraics(
             it_power_w=it_power,
-            throttle=throttle,
+            throttle=min(it_power / demand, 1.0),
             mass_flow_kg_s=mass_flow,
             q_cold_plate_w=q_cold_plate,
-            cold_plate_effectiveness=eps_cold_plate,
+            # flow-weighted, so it equals the lumped rack effectiveness when the shares are equal
+            cold_plate_effectiveness=float(np.dot(tray_eps, shares)),
             q_hx_w=q_hx,
             hx_effectiveness=float(eps_hx),
             hx_ua_w_per_k=ua,
@@ -149,11 +214,16 @@ class LoopModel:
             t_hx_cold_out_c=t_hx_cold_out,
             t_facility_return_c=t_facility_return,
             plant=plant,
+            tray_it_power_w=tray_power,
+            tray_throttle=tray_throttle,
+            tray_q_w=tray_q,
+            tray_flow_lpm=tray_flow_lpm,
+            tray_outlet_c=np.asarray(tray_outlet),
         )
 
     def derivatives(self, _t: float, state: np.ndarray, inputs: LoopInputs) -> np.ndarray:
         alg = self.algebraics(state, inputs)
-        _, t_return, t_supply, t_facility = (float(v) for v in state[:N_TEMPERATURES])
+        t_return, t_supply, t_facility = (float(v) for v in state[self.i_return : self.i_energy])
         rack = self.params.rack
         m_dot = alg.mass_flow_kg_s
         h_supply = float(PG30.enthalpy(t_supply))
@@ -165,24 +235,26 @@ class LoopModel:
             rack.supply_metal_heat_capacity_j_per_k
         )
         facility_capacity_rate = self.facility_flow_kg_s * WATER.specific_heat_j_per_kg_k
-        q_rejected = float(alg.plant.rejected_w)
 
-        derivative = np.empty(len(STATE_NAMES))
-        derivative[0] = (alg.it_power_w - alg.q_cold_plate_w) / self.chip_capacity_j_per_k
-        derivative[1] = (
+        derivative = np.empty(self.n_states)
+        derivative[: self.n_trays] = (alg.tray_it_power_w - alg.tray_q_w) / self.tray_capacity_j_per_k
+        # the return header receives every tray's heat: mixing the outlets is exactly this sum
+        derivative[self.i_return] = (
             m_dot * (h_supply - float(PG30.enthalpy(t_return))) + alg.q_cold_plate_w
         ) / return_capacity
-        derivative[2] = (
+        derivative[self.i_supply] = (
             m_dot * (float(PG30.enthalpy(alg.t_hx_hot_out_c)) - h_supply) + inputs.tcs_pump_shaft_w
         ) / supply_capacity
-        derivative[3] = (
+        derivative[self.i_facility] = (
             facility_capacity_rate * (float(alg.plant.t_outlet_c) - t_facility) + self.fws_pump_shaft_w
         ) / self.facility_capacity_j_per_k
-        derivative[4] = alg.it_power_w
-        derivative[5] = inputs.tcs_pump_shaft_w
-        derivative[6] = alg.q_hx_w
-        derivative[7] = q_rejected
-        derivative[8] = self.fws_pump_shaft_w
+        derivative[self.i_energy :] = (
+            alg.it_power_w,
+            inputs.tcs_pump_shaft_w,
+            alg.q_hx_w,
+            float(alg.plant.rejected_w),
+            self.fws_pump_shaft_w,
+        )
         return derivative
 
     def integrate(self, state: np.ndarray, dt_s: float, inputs: LoopInputs) -> np.ndarray:
@@ -206,12 +278,12 @@ class LoopModel:
     def stored_energy_j(self, state: np.ndarray) -> float:
         """Internal energy of all thermal masses relative to 0 °C, consistent with the ODE storage terms."""
         rack = self.params.rack
-        t_chip, t_return, t_supply, t_facility = (float(v) for v in state[:N_TEMPERATURES])
+        temps = self.temperatures(state)
         return (
-            self.chip_capacity_j_per_k * t_chip
-            + self.return_mass_kg * float(PG30.enthalpy(t_return))
-            + rack.return_metal_heat_capacity_j_per_k * t_return
-            + self.supply_mass_kg * float(PG30.enthalpy(t_supply))
-            + rack.supply_metal_heat_capacity_j_per_k * t_supply
-            + self.facility_capacity_j_per_k * t_facility
+            self.tray_capacity_j_per_k * float(temps.chip_c.sum())
+            + self.return_mass_kg * float(PG30.enthalpy(temps.return_c))
+            + rack.return_metal_heat_capacity_j_per_k * temps.return_c
+            + self.supply_mass_kg * float(PG30.enthalpy(temps.supply_c))
+            + rack.supply_metal_heat_capacity_j_per_k * temps.supply_c
+            + self.facility_capacity_j_per_k * temps.facility_c
         )
