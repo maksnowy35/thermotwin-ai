@@ -10,7 +10,7 @@ from control.baseline import BaselineSupervisor
 from control.mpc import MpcSupervisor
 from physics.params import DEFAULT_PARAMS, TwinParams
 from sim.closed_loop import ClosedLoopPlant
-from sim.scenario import DEFAULT_AMBIENT_C, DEFAULT_BASE_LOAD_KW, DEFAULT_RH_PCT, Scenario
+from sim.scenario import DEFAULT_AMBIENT_C, DEFAULT_BASE_LOAD_KW, DEFAULT_BLOCKAGE, DEFAULT_RH_PCT, Scenario
 
 logger = logging.getLogger(__name__)
 
@@ -101,8 +101,10 @@ class TwinSession:
                 scenario.hx_fouling = 0.40 if value is None else value
             elif action == "pump_degradation":
                 scenario.pump_health = 0.75 if value is None else value
+            elif action == "cold_plate_blockage":
+                scenario.block_cold_plate(DEFAULT_BLOCKAGE if value is None else value)
             elif action == "clear_faults":
-                scenario.hx_fouling, scenario.pump_health = 0.0, 1.0
+                scenario.clear_faults()
             elif action == "clear_all":
                 scenario.clear_all(now)
             else:
@@ -111,8 +113,10 @@ class TwinSession:
             return scenario.status(now)
 
     def update_settings(self, base_load_kw: float | None, ambient_c: float | None, rh_pct: float | None,
-                        speed: float | None) -> None:
+                        speed: float | None, manifold: str | None = None) -> None:
         with self.lock:
+            if manifold is not None:
+                self.scenario.set_manifold_layout(manifold)
             if base_load_kw is not None:
                 self.scenario.set_base_load(base_load_kw)
             if ambient_c is not None or rh_pct is not None:

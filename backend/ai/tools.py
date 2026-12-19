@@ -30,9 +30,10 @@ class ToolSpec:
 
 
 TELEMETRY_KEYS = (
-    "t_chip", "margin_k", "t_supply", "t_supply_sp", "t_return", "t_facility", "flow_lpm", "dp_bar", "pump_speed",
-    "valve", "it_kw", "throttle", "cooling_kw", "ppue", "wue", "dh_kw", "chiller_kw", "fan_kw", "pump_kw",
-    "cost_per_h", "fouling_est", "pump_health_est", "adiabatic", "chiller_saturated",
+    "t_chip", "t_chip_mean", "margin_k", "hottest_tray", "hotspot_k", "flow_spread_pct", "t_supply", "t_supply_sp",
+    "t_return", "t_facility", "flow_lpm", "dp_bar", "pump_speed", "valve", "it_kw", "throttle", "cooling_kw", "ppue",
+    "wue", "dh_kw", "chiller_kw", "fan_kw", "pump_kw", "cost_per_h", "fouling_est", "pump_health_est",
+    "hotspot_ratio_est", "adiabatic", "chiller_saturated",
 )
 
 
@@ -83,6 +84,7 @@ def run_counterfactual_tool(context: ToolContext, args: dict) -> dict:
         base_load_kw=min(base_load_kw, 150.0),
         pump_efficiency_drop_pct=_clamp(args.get("pump_efficiency_drop_pct"), 0.0, 60.0, 0.0),
         hx_fouling_pct=_clamp(args.get("hx_fouling_pct"), 0.0, 150.0, 0.0),
+        cold_plate_blockage_pct=_clamp(args.get("cold_plate_blockage_pct"), 0.0, 80.0, 0.0),
         ambient_c=_clamp(args.get("ambient_c"), -20.0, 45.0, ambient_c),
         rh_pct=rh_pct,
         heatwave=bool(args.get("heatwave", False)),
@@ -113,6 +115,20 @@ def _diagnose_controller(telemetry: dict) -> list[dict]:
                          f"speed and {telemetry['flow_lpm']:.0f} L/min."),
             "action": "Check suction pressure / NPSH margin for cavitation, inspect the impeller, switch to the standby "
                       "pump if the rack goes back to full load.",
+        })
+    if telemetry["hotspot_k"] > 4.0:
+        tray = telemetry["hottest_tray"]
+        flows = telemetry["tray_flow_lpm"]
+        tray_flow, mean_flow = flows[tray - 1], sum(flows) / len(flows)
+        findings.append({
+            "fault": "cold_plate_flow_restriction",
+            "confidence": round(min(1.0, telemetry["hotspot_k"] / 10.0), 2),
+            "evidence": (f"Tray {tray} junction {telemetry['hotspot_k']:.1f} K above the rack median at equal power; "
+                         f"tray outlet {telemetry['tray_t_out'][tray - 1]:.1f} °C vs return {telemetry['t_return']:.1f} °C, "
+                         f"modelled tray flow {tray_flow:.1f} L/min vs {mean_flow:.1f} L/min average."),
+            "action": f"Inspect tray {tray}'s quick disconnects and cold-plate filter / micro-channels; check the CDU "
+                      "strainer. Until then the MPC plans for the hot tray (hot-spot factor "
+                      f"{telemetry['hotspot_ratio_est']:.2f}).",
         })
     supply_error = telemetry["t_supply"] - telemetry["t_supply_sp"]
     if telemetry["chiller_saturated"] or supply_error > 1.0:
@@ -205,6 +221,9 @@ TOOLS = (
                                              "description": "Impeller wear / cavitation: % loss of pump head and efficiency."},
                 "hx_fouling_pct": {"type": "number", "minimum": 0, "maximum": 150,
                                    "description": "Extra CDU heat-exchanger thermal resistance from fouling, %."},
+                "cold_plate_blockage_pct": {"type": "number", "minimum": 0, "maximum": 80,
+                                            "description": "Share of the cold-plate micro-channels blocked on one "
+                                                           "tray (debris / corrosion), %."},
                 "ambient_c": {"type": "number", "minimum": -20, "maximum": 45, "description": "Dry-bulb ambient, °C."},
                 "heatwave": {"type": "boolean", "description": "Ramp ambient to 38 °C / 35 % RH at the start."},
                 "duration_s": {"type": "number", "minimum": 180, "maximum": 900, "description": "Simulated seconds."},
@@ -216,7 +235,8 @@ TOOLS = (
     ToolSpec(
         "diagnose_faults",
         "Residual-based fault diagnosis of the live twin (HX fouling from measured vs clean UA, pump wear from the "
-        "pump curve, plant capacity, thermal margin, water use) with ranked hypotheses and recommended actions.",
+        "pump curve, per-tray hot spots, plant capacity, thermal margin, water use) with ranked hypotheses and "
+        "recommended actions.",
         {"type": "object", "properties": {}, "additionalProperties": False},
         diagnose_faults,
     ),

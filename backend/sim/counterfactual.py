@@ -6,6 +6,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 
+import numpy as np
+
 from control.baseline import BaselineSupervisor
 from control.mpc import MpcConfig, MpcSupervisor
 from physics.params import DEFAULT_PARAMS, TwinParams
@@ -28,6 +30,8 @@ class CounterfactualSpec:
     duration_s: float = 600.0
     pump_efficiency_drop_pct: float = 0.0
     hx_fouling_pct: float = 0.0
+    # blocked share of the cold-plate micro-channels on one tray (tray 12 of 18)
+    cold_plate_blockage_pct: float = 0.0
     ambient_c: float = 22.0
     rh_pct: float = 50.0
     heatwave: bool = False
@@ -35,7 +39,7 @@ class CounterfactualSpec:
 
     @property
     def has_faults(self) -> bool:
-        return self.pump_efficiency_drop_pct > 0.0 or self.hx_fouling_pct > 0.0
+        return self.pump_efficiency_drop_pct > 0.0 or self.hx_fouling_pct > 0.0 or self.cold_plate_blockage_pct > 0.0
 
 
 def _new_plant(controller: str, params: TwinParams) -> ClosedLoopPlant:
@@ -62,6 +66,8 @@ def _scenario(spec: CounterfactualSpec, with_faults: bool) -> Scenario:
     if with_faults:
         scenario.pump_health = max(1.0 - spec.pump_efficiency_drop_pct / 100.0, 0.2)
         scenario.hx_fouling = spec.hx_fouling_pct / 100.0
+        if spec.cold_plate_blockage_pct > 0.0:
+            scenario.block_cold_plate(spec.cold_plate_blockage_pct / 100.0)
     return scenario
 
 
@@ -70,8 +76,11 @@ def _run_one(controller: str, spec: CounterfactualSpec, with_faults: bool) -> di
     scenario = _scenario(spec, with_faults)
     series: dict[str, list[float]] = {"t_s": [], "t_chip": [], "cooling_kw": [], "flow_lpm": [], "t_supply": []}
     min_flow_ratio = 1.0
+    peak_hotspot_k = 0.0
     for _ in range(int(spec.duration_s / plant.control_dt_s)):
         plant.step(scenario)
+        chip = plant.temperatures.chip_c
+        peak_hotspot_k = max(peak_hotspot_k, float(chip.max() - np.median(chip)))
         telemetry_due = plant.t_s % SERIES_EVERY_S < plant.control_dt_s
         if plant.setpoints.pump_mode == "flow" and plant.setpoints.flow_lpm > 1.0:
             min_flow_ratio = min(min_flow_ratio, plant.flow_m3_s * 60_000.0 / plant.setpoints.flow_lpm)
@@ -100,6 +109,8 @@ def _run_one(controller: str, spec: CounterfactualSpec, with_faults: bool) -> di
         "worst_flow_delivery_pct": round(100.0 * min_flow_ratio, 1),
         "fouling_estimate": round(plant.fdd.hx_fouling_estimate, 3),
         "pump_health_estimate": round(plant.fdd.pump_health_estimate, 3),
+        "peak_hotspot_k": round(peak_hotspot_k, 2),
+        "hottest_tray": int(np.argmax(plant.temperatures.chip_c)) + 1,
         "series": series,
     }
 

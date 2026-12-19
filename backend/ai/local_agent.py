@@ -22,6 +22,7 @@ INTENT_PRIORITY = ("counterfactual", "diagnose", "pareto", "status")
 
 PUMP_WORDS = ("pump", "impeller", "cavitation", "efficiency", "vfd", "pomp", "wirnik", "kawitac")
 FOULING_WORDS = ("foul", "exchanger", " hx", "resistance", "scal", "zanieczy", "wymienni")
+BLOCKAGE_WORDS = ("clog", "block", "cold plate", "cold-plate", "channel", "zatk", "zablok", "płyt", "plyt")
 AMBIENT_WORDS = ("ambient", "outside", "outdoor", "heatwave", "heat wave", "temperature", "otoczen", "upał", "upal")
 
 PERCENT_PATTERN = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
@@ -41,7 +42,7 @@ def classify_intent(message: str) -> str:
     for intent in INTENT_PRIORITY:
         if any(keyword in text for keyword in INTENT_KEYWORDS[intent]):
             return intent
-    if PERCENT_PATTERN.search(text) and any(word in text for word in PUMP_WORDS + FOULING_WORDS):
+    if PERCENT_PATTERN.search(text) and any(word in text for word in PUMP_WORDS + FOULING_WORDS + BLOCKAGE_WORDS):
         return "counterfactual"
     return "help"
 
@@ -61,11 +62,14 @@ def extract_counterfactual_args(message: str) -> dict:
 
     for match in PERCENT_PATTERN.finditer(text):
         value = _number(match.group(1))
-        to_pump = _distance_to(text, match.start(), PUMP_WORDS)
-        to_fouling = _distance_to(text, match.start(), FOULING_WORDS)
-        if min(to_pump, to_fouling) > NEARBY_CHARS:
+        distances = {
+            "pump_efficiency_drop_pct": _distance_to(text, match.start(), PUMP_WORDS),
+            "hx_fouling_pct": _distance_to(text, match.start(), FOULING_WORDS),
+            "cold_plate_blockage_pct": _distance_to(text, match.start(), BLOCKAGE_WORDS),
+        }
+        key = min(distances, key=lambda name: distances[name])
+        if distances[key] > NEARBY_CHARS:
             continue
-        key = "pump_efficiency_drop_pct" if to_pump <= to_fouling else "hx_fouling_pct"
         args.setdefault(key, value)
 
     loads = [_number(m.group(1)) for m in KILOWATT_PATTERN.finditer(text)]
@@ -84,6 +88,8 @@ def extract_counterfactual_args(message: str) -> dict:
         args["pump_efficiency_drop_pct"] = 25.0
     if "hx_fouling_pct" not in args and any(word in text for word in ("foul", "zanieczy")):
         args["hx_fouling_pct"] = 40.0
+    if "cold_plate_blockage_pct" not in args and any(word in text for word in ("clog", "block", "zatk", "zablok")):
+        args["cold_plate_blockage_pct"] = 50.0
     return args
 
 
@@ -112,6 +118,8 @@ def _render_counterfactual(result: dict) -> str:
         faults.append(f"pump efficiency −{spec['pump_efficiency_drop_pct']:.0f} %")
     if spec["hx_fouling_pct"]:
         faults.append(f"HX fouling +{spec['hx_fouling_pct']:.0f} % resistance")
+    if spec["cold_plate_blockage_pct"]:
+        faults.append(f"{spec['cold_plate_blockage_pct']:.0f} % of one tray's cold-plate channels blocked")
     if spec["heatwave"]:
         faults.append("heatwave to 38 °C")
     title = ", ".join(faults) or "no faults"
@@ -133,6 +141,8 @@ def _render_counterfactual(result: dict) -> str:
     lines.append(row("Peak junction", lambda r, n: f"{r['peak_t_chip_c']:.1f} °C"
                      + _delta(r["peak_t_chip_c"], n["peak_t_chip_c"] if n else None, "K")))
     lines.append(row("Min margin to throttling", lambda r, n: f"{r['min_margin_k']:.1f} K"))
+    if spec["cold_plate_blockage_pct"]:
+        lines.append(row("Worst hot spot", lambda r, n: f"{r['peak_hotspot_k']:.1f} K above median (tray {r['hottest_tray']})"))
     lines.append(row("Throttling", lambda r, n: f"{r['throttle_s']:.0f} s" if r["throttle_s"] else "none"))
     lines.append(row("Avg cooling power", lambda r, n: f"{r['average_cooling_kw']:.2f} kW"
                      + _delta(r["average_cooling_kw"], n["average_cooling_kw"] if n else None, "kW", 2)))
@@ -166,9 +176,13 @@ def _render_counterfactual(result: dict) -> str:
         lines.append("- Inspect suction pressure / NPSH and the impeller; keep the standby pump ready for full load.")
     if spec["hx_fouling_pct"]:
         lines.append("- Schedule an HX clean; until then run colder facility water to restore the CDU approach.")
+    if spec["cold_plate_blockage_pct"]:
+        lines.append("- Pull the affected tray at the next maintenance window: flush the cold plates, check the quick "
+                     "disconnects and the CDU strainer. Plan cooling for the hot tray, not the rack average.")
     if spec["heatwave"]:
         lines.append("- Run the TCS loop warmer during the heatwave so the dry cooler can reject heat without spray.")
-    if not (spec["pump_efficiency_drop_pct"] or spec["hx_fouling_pct"] or spec["heatwave"]):
+    if not (spec["pump_efficiency_drop_pct"] or spec["hx_fouling_pct"] or spec["cold_plate_blockage_pct"]
+            or spec["heatwave"]):
         lines.append("- None required; the scenario is within design limits.")
     return "\n".join(lines)
 
@@ -183,8 +197,11 @@ def _render_diagnosis(result: dict) -> str:
             lines.append(f"- `{finding['fault']}` (confidence {finding['confidence']:.0%}): {finding['evidence']} "
                          f"→ {finding['action']}")
     injected = result["injected_scenario"]
+    blocked = injected.get("blocked_cold_plate")
+    blockage = f"tray {blocked['tray']} {blocked['blocked_pct']:.0f} % blocked" if blocked else "none"
     lines += ["", f"_Ground truth injected in the twin: HX fouling {injected['hx_fouling'] * 100:.0f} %, "
-                  f"pump health {injected['pump_health'] * 100:.0f} %, heatwave {injected['heatwave']}._"]
+                  f"pump health {injected['pump_health'] * 100:.0f} %, cold-plate blockage {blockage}, "
+                  f"heatwave {injected['heatwave']}._"]
     return "\n".join(lines)
 
 
@@ -197,7 +214,9 @@ def _render_status(result: dict) -> str:
         "",
         "| | Baseline PID | AI MPC |",
         "|---|---|---|",
-        f"| Junction / margin | {base['t_chip']:.1f} °C / {base['margin_k']:.1f} K | {mpc['t_chip']:.1f} °C / {mpc['margin_k']:.1f} K |",
+        f"| Hottest junction / margin | {base['t_chip']:.1f} °C / {base['margin_k']:.1f} K | {mpc['t_chip']:.1f} °C / {mpc['margin_k']:.1f} K |",
+        f"| Hottest tray / spread | tray {base['hottest_tray']}, +{base['hotspot_k']:.1f} K / {base['flow_spread_pct']:.1f} % | "
+        f"tray {mpc['hottest_tray']}, +{mpc['hotspot_k']:.1f} K / {mpc['flow_spread_pct']:.1f} % |",
         f"| Supply / return | {base['t_supply']:.1f} / {base['t_return']:.1f} °C | {mpc['t_supply']:.1f} / {mpc['t_return']:.1f} °C |",
         f"| Flow / Δp | {base['flow_lpm']:.0f} L/min / {base['dp_bar']:.2f} bar | {mpc['flow_lpm']:.0f} L/min / {mpc['dp_bar']:.2f} bar |",
         f"| Cooling power | {base['cooling_kw']:.2f} kW | {mpc['cooling_kw']:.2f} kW |",
@@ -231,7 +250,8 @@ def _render_pareto(result: dict) -> str:
 
 HELP_TEXT = """I am the ThermoTwin copilot (offline deterministic mode — no LLM key configured). I can:
 
-- **Run counterfactuals** — *"What happens if pump efficiency drops by 30 % during a 150 kW burst?"*
+- **Run counterfactuals** — *"What happens if pump efficiency drops by 30 % during a 150 kW burst?"* or
+  *"What if 60 % of one tray's cold-plate channels clog?"*
 - **Diagnose faults** — *"Diagnose the current anomalies"*
 - **Summarise live telemetry** — *"What is the status right now?"*
 - **Explore the design space** — *"Show me the Pareto trade-off between flow and cooling power"*

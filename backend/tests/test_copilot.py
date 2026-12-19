@@ -43,6 +43,14 @@ def test_slot_filling_mixed_faults():
     assert args["heatwave"] is True
 
 
+def test_slot_filling_cold_plate_blockage():
+    args = extract_counterfactual_args("What if 60 % of one tray's cold-plate channels clog during a 150 kW burst?")
+    assert args == {"cold_plate_blockage_pct": 60.0, "burst_level_kw": 150.0}
+    assert extract_counterfactual_args("what if a cold plate gets blocked?") == {"cold_plate_blockage_pct": 50.0}
+    polish = extract_counterfactual_args("Co się stanie, jeśli 40% kanałów płyty chłodzącej się zatka?")
+    assert polish == {"cold_plate_blockage_pct": 40.0}
+
+
 def test_slot_filling_polish():
     args = extract_counterfactual_args("co się stanie jeśli sprawność pompy spadnie o 30% przy 150 kW")
     assert args == {"pump_efficiency_drop_pct": 30.0, "burst_level_kw": 150.0}

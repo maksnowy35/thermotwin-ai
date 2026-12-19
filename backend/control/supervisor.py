@@ -10,6 +10,8 @@ class Estimates:
 
     pump_health: float = 1.0
     hx_fouling: float = 0.0
+    # hottest tray's junction rise over the supply temperature, relative to the rack mean
+    hotspot_ratio: float = 1.0
 
 
 @dataclass(frozen=True)

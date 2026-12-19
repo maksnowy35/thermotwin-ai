@@ -5,6 +5,7 @@ import copy
 import numpy as np
 import pytest
 
+from ai.tools import ToolContext, diagnose_faults
 from control.pid import PIController
 from sim.counterfactual import CounterfactualSpec, run_counterfactual
 from sim.pareto import SweepSpec, pareto_front, run_pareto_sweep
@@ -105,6 +106,23 @@ class TestFaultDetection:
         frames = advance(twin, 120)
         kinds = {e["kind"] for f in frames for e in f["events"]}
         assert not kinds & {"hx_fouling", "pump_degradation", "gpu_throttling"}
+
+
+class TestHotSpots:
+    def test_blocked_plate_raises_a_hot_spot_alarm_naming_the_tray(self, twin):
+        twin.apply_action("cold_plate_blockage")
+        frames = advance(twin, 90)
+        raised = [e for f in frames for e in f["events"] if e["kind"] == "hot_spot" and e["state"] == "raised"]
+        assert {e["controller"] for e in raised} == {"baseline", "mpc"}
+        assert all("Tray 12 " in e["message"] for e in raised)
+        for name in ("baseline", "mpc"):
+            plant = frames[-1]["plants"][name]
+            assert plant["hottest_tray"] == 12
+            assert plant["tray_flow_lpm"][11] < 0.7 * np.mean(plant["tray_flow_lpm"])
+            assert plant["hotspot_ratio_est"] > 1.2
+        diagnosis = diagnose_faults(ToolContext(twin), {})["diagnosis"]
+        for name in ("baseline", "mpc"):
+            assert "cold_plate_flow_restriction" in [finding["fault"] for finding in diagnosis[name]]
 
 
 def test_clone_is_independent(settled_twin):

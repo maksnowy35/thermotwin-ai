@@ -65,6 +65,20 @@ def test_scenario_actions_and_validation(client):
     assert client.patch(f"/api/twin/{SESSION}/settings", json={"ambient_c": 99}).status_code == 422
 
 
+def test_cold_plate_blockage_and_manifold_layout(client):
+    session = "clog-session-0001"
+    client.post(f"/api/twin/{session}")
+    status = client.post(f"/api/twin/{session}/action", json={"action": "cold_plate_blockage", "value": 0.6}).json()
+    assert status["blocked_cold_plate"] == {"tray": 12, "blocked_pct": 60.0}
+    assert client.patch(f"/api/twin/{session}/settings", json={"manifold": "Z"}).json()["scenario"]["manifold"] == "Z"
+    assert client.patch(f"/api/twin/{session}/settings", json={"manifold": "X"}).status_code == 422
+    plant = client.get(f"/api/twin/{session}/snapshot").json()["plants"]["mpc"]
+    assert len(plant["tray_t_chip"]) == len(plant["tray_flow_lpm"]) == 18
+    assert 1 <= plant["hottest_tray"] <= 18
+    cleared = client.post(f"/api/twin/{session}/action", json={"action": "clear_faults"}).json()
+    assert cleared["blocked_cold_plate"] is None
+
+
 def test_fault_injection_reaches_anomaly_log(client):
     session = "fault-session-0001"
     client.post(f"/api/twin/{session}")

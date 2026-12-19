@@ -3,6 +3,7 @@
 Both plants see exactly the same scenario, so every difference in the results comes from control.
 The IT load has two layers: the *planned* load the job scheduler knows (what the MPC may forecast)
 and a deterministic ripple on top that mimics synchronous training-step power swings.
+The rack plumbing (manifold layout) lives here too, so a what-if on it applies to both plants.
 """
 
 import math
@@ -16,6 +17,10 @@ from physics.psychrometrics import wet_bulb_stull
 DEFAULT_BASE_LOAD_KW = 85.0
 DEFAULT_AMBIENT_C = 22.0
 DEFAULT_RH_PCT = 50.0
+# tray 12 of 18 (counted from the bottom): mid-rack, so the hot spot is clearly the blockage, not the manifold
+DEFAULT_BLOCKED_TRAY = 11
+DEFAULT_BLOCKAGE = 0.5
+MANIFOLD_LAYOUTS = ("U", "Z")
 
 
 def _smoothstep(x: np.ndarray) -> np.ndarray:
@@ -75,6 +80,10 @@ class Scenario:
         self.burst: BurstEvent | None = None
         self.hx_fouling = 0.0
         self.pump_health = 1.0
+        self.manifold_layout = "U"
+        # one tray's cold plates with part of their micro-channels blocked (debris, corrosion products)
+        self.blocked_tray: int | None = None
+        self.blockage = 0.0
 
     # --- signals -------------------------------------------------------------------------
     def planned_it_power_w(self, times_s: ArrayLike) -> np.ndarray:
@@ -94,6 +103,12 @@ class Scenario:
     def ambient(self, t_s: float) -> tuple[float, float, float]:
         t_db, rh = self.ambient_ramp.at(t_s)
         return t_db, rh, float(wet_bulb_stull(t_db, rh))
+
+    def tray_blockage(self, n_trays: int) -> tuple[float, ...]:
+        blockage = [0.0] * n_trays
+        if self.blocked_tray is not None and self.blocked_tray < n_trays:
+            blockage[self.blocked_tray] = self.blockage
+        return tuple(blockage)
 
     # --- operator actions ------------------------------------------------------------------
     def schedule_burst(self, now_s: float, level_kw: float = 150.0, lead_s: float = 60.0,
@@ -127,12 +142,26 @@ class Scenario:
     def set_base_load(self, base_load_kw: float) -> None:
         self.base_load_w = base_load_kw * 1e3
 
+    def block_cold_plate(self, blockage: float = DEFAULT_BLOCKAGE, tray: int = DEFAULT_BLOCKED_TRAY) -> None:
+        self.blocked_tray = tray
+        self.blockage = min(max(blockage, 0.0), 0.9)
+
+    def set_manifold_layout(self, layout: str) -> None:
+        if layout not in MANIFOLD_LAYOUTS:
+            raise ValueError(f"unknown manifold layout {layout!r}")
+        self.manifold_layout = layout
+
+    def clear_faults(self) -> None:
+        self.hx_fouling = 0.0
+        self.pump_health = 1.0
+        self.blocked_tray = None
+        self.blockage = 0.0
+
     def clear_all(self, now_s: float) -> None:
         self.end_burst(now_s)
         if self.heatwave_active:
             self.end_heatwave(now_s)
-        self.hx_fouling = 0.0
-        self.pump_health = 1.0
+        self.clear_faults()
 
     def status(self, now_s: float) -> dict:
         burst_status = None
@@ -144,11 +173,16 @@ class Scenario:
                 "remaining_s": round(max(self.burst.end_s - now_s, 0.0), 1),
                 "level_kw": round(self.burst.level_w / 1e3, 1),
             }
+        blocked = None
+        if self.blocked_tray is not None and self.blockage > 0.0:
+            blocked = {"tray": self.blocked_tray + 1, "blocked_pct": round(100.0 * self.blockage, 1)}
         return {
             "burst": burst_status,
             "heatwave": self.heatwave_active,
             "hx_fouling": round(self.hx_fouling, 3),
             "pump_health": round(self.pump_health, 3),
+            "blocked_cold_plate": blocked,
+            "manifold": self.manifold_layout,
             "base_load_kw": round(self.base_load_w / 1e3, 1),
             "nominal_ambient_c": round(self.nominal_ambient_c, 1),
             "nominal_rh_pct": round(self.nominal_rh_pct, 1),

@@ -169,7 +169,10 @@ class ClosedLoopPlant:
         self.flow_m3_s = solve_operating_point(self.pump_speed, health, t_mean, params.hydraulics, params.pump)
         self.dp_pa = float(tcs_pressure_drop(self.flow_m3_s, t_mean, params.hydraulics).total_pa)
         self.pump = pump_power(self.flow_m3_s, self.dp_pa, self.pump_speed, health, params.pump)
-        tray_shares = tray_flow_fractions(params, self.flow_m3_s * LPM_PER_M3_S, t_mean)
+        blockage = scenario.tray_blockage(params.rack.n_trays)
+        tray_shares = tray_flow_fractions(
+            params, self.flow_m3_s * LPM_PER_M3_S, t_mean, scenario.manifold_layout, blockage
+        )
 
         self.inputs = LoopInputs(
             it_demand_w=scenario.it_demand_w(t_scenario),
@@ -181,6 +184,7 @@ class ClosedLoopPlant:
             tcs_pump_shaft_w=self.pump.shaft_w,
             hx_fouling=scenario.hx_fouling,
             tray_flow_fractions=tray_shares,
+            tray_blockage=np.asarray(blockage),
         )
         self.state = self.model.integrate(self.state, dt, self.inputs)
         self.t_s += dt
@@ -262,7 +266,7 @@ class ClosedLoopPlant:
         totals.water_l += float(self.alg.plant.water_l_per_h) * hours
         totals.cost += self.kpis.net_cost_per_h * hours
         totals.co2_kg += self.kpis.co2_kg_per_h * hours
-        if self.alg.throttle < 0.999:
+        if self.alg.tray_throttle.min() < 0.999:
             totals.throttle_s += dt
         totals.lost_compute_kwh += (self.inputs.it_demand_w - self.alg.it_power_w) / 1e3 * hours
         totals.peak_t_chip_c = max(totals.peak_t_chip_c, self.temperatures.chip_max_c)
@@ -287,6 +291,11 @@ class ClosedLoopPlant:
             chiller_saturated=bool(self.alg.plant.chiller_saturated),
             supply_deviation_k=temps.supply_c - self.setpoints.supply_c,
             wue_l_per_kwh=self.kpis.wue_l_per_kwh,
+            hottest_tray=int(np.argmax(temps.chip_c)),
+            hotspot_k=temps.chip_max_c - float(np.median(temps.chip_c)),
+            junction_rise_max_k=temps.chip_max_c - temps.supply_c,
+            junction_rise_mean_k=temps.chip_mean_c - temps.supply_c,
+            throttled_trays=int(np.count_nonzero(self.alg.tray_throttle < 0.999)),
         )
 
     # --- reporting --------------------------------------------------------------------------
@@ -344,6 +353,7 @@ class ClosedLoopPlant:
             "co2_kg_h": _rounded(kpis.co2_kg_per_h, 3),
             "fouling_est": _rounded(estimates.hx_fouling, 3),
             "pump_health_est": _rounded(estimates.pump_health, 3),
+            "hotspot_ratio_est": _rounded(estimates.hotspot_ratio, 3),
             # trays are numbered from the bottom of the rack, starting at 1
             "tray_t_chip": [round(float(v), 2) for v in temps.chip_c],
             "tray_t_out": [round(float(v), 2) for v in alg.tray_outlet_c],

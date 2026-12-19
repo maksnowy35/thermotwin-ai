@@ -72,7 +72,7 @@ def main() -> None:
         print(f"| {label} | {base[key]:.{digits}f}{suffix} | {mpc[key]:.{digits}f}{suffix} |")
     saving_pct, cost_saving = summary["cooling_energy_saving_pct"], summary["cost_saving"]
     print(f"\nCooling energy saving: {saving_pct:.1f} %, cost saving ${cost_saving:.2f}")
-    print(f"Transient energy closure error: {transient_energy_closure():.2e} (spec: < 1e-3)")
+    print(f"Transient energy closure error: {transient_energy_closure():.2e} (target < 1e-3)")
     print(f"Wall time: {time.perf_counter() - started:.1f} s")
 
 

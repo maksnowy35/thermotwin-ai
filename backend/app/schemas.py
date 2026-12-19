@@ -5,7 +5,8 @@ from pydantic import BaseModel, Field, field_validator
 SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
 
 Action = Literal[
-    "burst", "end_burst", "heatwave", "end_heatwave", "fouling", "pump_degradation", "clear_faults", "clear_all"
+    "burst", "end_burst", "heatwave", "end_heatwave", "fouling", "pump_degradation", "cold_plate_blockage",
+    "clear_faults", "clear_all",
 ]
 
 
@@ -19,6 +20,7 @@ class SettingsRequest(BaseModel):
     ambient_c: float | None = Field(None, ge=-20.0, le=45.0)
     rh_pct: float | None = Field(None, ge=5.0, le=99.0)
     speed: float | None = Field(None, ge=1.0, le=60.0)
+    manifold: Literal["U", "Z"] | None = None
 
 
 def _check_range(values: list[float] | None, low: float, high: float, name: str) -> list[float] | None:
@@ -57,6 +59,7 @@ class CounterfactualRequest(BaseModel):
     base_load_kw: float = Field(85.0, ge=20.0, le=150.0)
     pump_efficiency_drop_pct: float = Field(0.0, ge=0.0, le=60.0)
     hx_fouling_pct: float = Field(0.0, ge=0.0, le=150.0)
+    cold_plate_blockage_pct: float = Field(0.0, ge=0.0, le=80.0)
     ambient_c: float = Field(22.0, ge=-20.0, le=45.0)
     heatwave: bool = False
     duration_s: float = Field(600.0, ge=180.0, le=900.0)

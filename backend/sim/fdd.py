@@ -3,6 +3,9 @@
 * HX fouling: measured UA (duty / LMTD) against the clean-model UA at the same flows and
   temperatures. The injected +40 % resistance shows up as an index of ~0.40.
 * Pump wear: invert the pump curve from measured flow, Δp and speed to get impeller health.
+* Hot spots: every accelerator reports its junction temperature. A tray far above the rack median
+  at equal power points at a starved or blocked cold plate; the ratio of the hottest tray's rise
+  over supply to the mean rise tells the MPC how much hotter than the rack average to plan for.
 Estimates are low-pass filtered and fed back to the MPC (adaptive twin); threshold crossings
 with hysteresis become anomaly events.
 """
@@ -22,6 +25,9 @@ logger = logging.getLogger(__name__)
 ESTIMATE_TIME_CONSTANT_S = 20.0
 MIN_DUTY_FOR_UA_W = 15e3
 MIN_COLD_FLOW_FOR_UA_KG_S = 0.3
+# below this mean junction rise over supply the hot-spot ratio is mostly sensor noise
+MIN_RISE_FOR_HOTSPOT_RATIO_K = 3.0
+MAX_HOTSPOT_RATIO = 3.0
 
 
 @dataclass(frozen=True)
@@ -41,6 +47,12 @@ class FddSignals:
     chiller_saturated: bool
     supply_deviation_k: float
     wue_l_per_kwh: float
+    hottest_tray: int = 0
+    # hottest junction minus the rack median
+    hotspot_k: float = 0.0
+    junction_rise_max_k: float = 0.0
+    junction_rise_mean_k: float = 0.0
+    throttled_trays: int = 0
 
 
 @dataclass(frozen=True)
@@ -52,18 +64,32 @@ class AnomalyRule:
     describe: Callable[["FaultDetector", FddSignals], tuple[str, float]]
 
 
+def _throttling_message(signals: FddSignals) -> str:
+    if signals.throttled_trays == 0:
+        return "GPUs back at full power"
+    where = f"tray {signals.hottest_tray + 1}" if signals.throttled_trays == 1 else f"{signals.throttled_trays} trays"
+    return f"GPUs throttling on {where} (junction above limit), rack at {signals.throttle * 100:.1f} % of demand"
+
+
 RULES = (
     AnomalyRule(
         "gpu_throttling", "critical",
-        lambda d, s: s.throttle < 0.999,
-        lambda d, s: s.throttle >= 0.999,
-        lambda d, s: (f"GPUs throttled to {s.throttle * 100:.0f} % power (junction above limit)", s.throttle),
+        lambda d, s: s.throttled_trays > 0,
+        lambda d, s: s.throttled_trays == 0,
+        lambda d, s: (_throttling_message(s), s.throttle),
     ),
     AnomalyRule(
         "low_thermal_margin", "warning",
         lambda d, s: s.thermal_margin_k < 5.0,
         lambda d, s: s.thermal_margin_k > 6.0,
         lambda d, s: (f"Thermal margin to throttling down to {s.thermal_margin_k:.1f} K", s.thermal_margin_k),
+    ),
+    AnomalyRule(
+        "hot_spot", "warning",
+        lambda d, s: s.hotspot_k > 5.0,
+        lambda d, s: s.hotspot_k < 3.0,
+        lambda d, s: (f"Tray {s.hottest_tray + 1} runs {s.hotspot_k:.1f} K above the rack median at equal power "
+                      "(starved or blocked cold plate)", s.hotspot_k),
     ),
     AnomalyRule(
         "hx_fouling", "warning",
@@ -98,6 +124,7 @@ RULES = (
 class FaultDetector:
     hx_fouling_estimate: float
     pump_health_estimate: float
+    hotspot_ratio_estimate: float
     supply_deviation_timer_s: float
 
     def __init__(self, params: TwinParams, controller: str):
@@ -105,11 +132,16 @@ class FaultDetector:
         self.controller = controller
         self.hx_fouling_estimate = 0.0
         self.pump_health_estimate = 1.0
+        self.hotspot_ratio_estimate = 1.0
         self.supply_deviation_timer_s = 0.0
         self.active: set[str] = set()
 
     def estimates(self) -> Estimates:
-        return Estimates(pump_health=self.pump_health_estimate, hx_fouling=max(self.hx_fouling_estimate, 0.0))
+        return Estimates(
+            pump_health=self.pump_health_estimate,
+            hx_fouling=max(self.hx_fouling_estimate, 0.0),
+            hotspot_ratio=self.hotspot_ratio_estimate,
+        )
 
     def forget_events(self) -> None:
         self.active.clear()
@@ -141,6 +173,11 @@ class FaultDetector:
             health = estimate_pump_health(signals.flow_m3_s, signals.pump_rise_pa, signals.pump_speed,
                                           self.params.pump)
             self.pump_health_estimate += blend * (min(health, 1.2) - self.pump_health_estimate)
+
+        if signals.junction_rise_mean_k > MIN_RISE_FOR_HOTSPOT_RATIO_K:
+            ratio = signals.junction_rise_max_k / signals.junction_rise_mean_k
+            ratio = min(max(ratio, 1.0), MAX_HOTSPOT_RATIO)
+            self.hotspot_ratio_estimate += blend * (ratio - self.hotspot_ratio_estimate)
 
     def _evaluate_rules(self, t_s: float, signals: FddSignals) -> list[dict]:
         events = []
