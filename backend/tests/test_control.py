@@ -6,9 +6,13 @@ import numpy as np
 import pytest
 
 from ai.tools import ToolContext, diagnose_faults
+from control.mpc import MpcConfig, MpcSupervisor
 from control.pid import PIController
+from physics.params import DEFAULT_PARAMS
+from sim.closed_loop import ClosedLoopPlant, RunningTotals
 from sim.counterfactual import CounterfactualSpec, run_counterfactual
 from sim.pareto import SweepSpec, pareto_front, run_pareto_sweep
+from sim.scenario import Scenario
 from sim.twin import TwinSession
 
 
@@ -123,6 +127,44 @@ class TestHotSpots:
         diagnosis = diagnose_faults(ToolContext(twin), {})["diagnosis"]
         for name in ("baseline", "mpc"):
             assert "cold_plate_flow_restriction" in [finding["fault"] for finding in diagnosis[name]]
+
+    def test_mpc_keeps_the_hot_tray_out_of_throttling_through_a_burst(self, twin):
+        twin.apply_action("cold_plate_blockage")
+        advance(twin, 180)
+        assert twin.snapshot()["plants"]["mpc"]["plan"]["contingency_ready"]
+        twin.apply_action("burst")
+        frames = advance(twin, 300)
+        assert all(min(f["plants"][name]["tray_throttle"]) == 1.0 for f in frames for name in ("baseline", "mpc"))
+        assert min(f["plants"]["mpc"]["margin_k"] for f in frames) > 1.0
+
+    def test_contingency_check_buys_margin_on_a_degraded_rack(self):
+        with_check = run_mpc_through_blockage_and_burst(MpcConfig())
+        without = run_mpc_through_blockage_and_burst(MpcConfig(contingency=False))
+        assert with_check.min_margin_k > without.min_margin_k + 1.5
+        assert with_check.throttle_s == 0.0
+
+    def test_contingency_check_is_nearly_free_on_a_healthy_rack(self, settled_twin):
+        plain = ClosedLoopPlant(DEFAULT_PARAMS, MpcSupervisor(DEFAULT_PARAMS, MpcConfig(contingency=False)))
+        plain.initialise(Scenario(), warmup_s=300.0)
+        checked = settled_twin.clone("healthy").plants["mpc"]
+        scenario = Scenario()
+        for _ in range(120):
+            plain.step(scenario)
+            checked.step(scenario)
+        assert checked.totals.cooling_kwh == pytest.approx(plain.totals.cooling_kwh, rel=0.03)
+
+
+def run_mpc_through_blockage_and_burst(config: MpcConfig) -> RunningTotals:
+    scenario = Scenario()
+    plant = ClosedLoopPlant(DEFAULT_PARAMS, MpcSupervisor(DEFAULT_PARAMS, config))
+    plant.initialise(scenario, warmup_s=300.0)
+    scenario.block_cold_plate()
+    for _ in range(180):
+        plant.step(scenario)
+    scenario.schedule_burst(plant.t_s)
+    for _ in range(300):
+        plant.step(scenario)
+    return plant.totals
 
 
 def test_clone_is_independent(settled_twin):

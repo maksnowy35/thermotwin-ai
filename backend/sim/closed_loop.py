@@ -216,6 +216,7 @@ class ClosedLoopPlant:
             t_s=self.t_s,
             # every accelerator reports its own junction temperature; protection works on the hottest
             t_chip_c=temps.chip_max_c,
+            t_chip_mean_c=temps.chip_mean_c,
             t_return_c=temps.return_c,
             t_supply_c=temps.supply_c,
             t_facility_c=temps.facility_c,

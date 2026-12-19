@@ -27,11 +27,32 @@ class SurrogateInputs:
     supply_setpoint_now_c: float
     flow_setpoint_now_lpm: float
     plant_offset_k: float
+    # planned IT load: one profile (n_steps,) shared by all candidates, or one per candidate (n, n_steps)
     load_w: np.ndarray
     t_dry_bulb_c: float
     t_wet_bulb_c: float
     pump_health: float = 1.0
     hx_fouling: float = 0.0
+
+
+def ramped_setpoints(
+    now: float, targets: np.ndarray, ramp_per_s: float, step_s: float, n_steps: int
+) -> np.ndarray:
+    """Setpoint trajectories that chase their targets at the actuator ramp limit.
+
+    `targets` is one target per candidate (n,) or a target per candidate and step (n, n_steps).
+    """
+    targets = np.asarray(targets, dtype=float)
+    if targets.ndim == 1:
+        reach = ramp_per_s * step_s * np.arange(1, n_steps + 1)
+        return now + np.clip(targets[:, None] - now, -reach, reach)
+    trajectory = np.empty_like(targets)
+    value = np.full(targets.shape[0], float(now))
+    max_move = ramp_per_s * step_s
+    for k in range(n_steps):
+        value = value + np.clip(targets[:, k] - value, -max_move, max_move)
+        trajectory[:, k] = value
+    return trajectory
 
 
 @dataclass(frozen=True)
@@ -40,6 +61,7 @@ class SurrogateResult:
     flow_lpm: np.ndarray
     t_chip_c: np.ndarray
     t_return_c: np.ndarray
+    t_supply_c: np.ndarray
     cooling_w: np.ndarray
     cost_per_h: np.ndarray
     heat_recovered_w: np.ndarray
@@ -72,18 +94,15 @@ class CoolingSurrogate:
         max_flow_lpm: float,
     ) -> SurrogateResult:
         params = self.params
-        n_steps = len(inputs.load_w)
-        elapsed = self.step_s * np.arange(1, n_steps + 1)
+        n_steps = np.shape(inputs.load_w)[-1]
+        n_candidates = len(supply_targets_c)
+        load = np.broadcast_to(np.asarray(inputs.load_w, dtype=float), (n_candidates, n_steps))
 
-        supply_sp = inputs.supply_setpoint_now_c + np.clip(
-            supply_targets_c[:, None] - inputs.supply_setpoint_now_c,
-            -supply_ramp_k_per_s * elapsed,
-            supply_ramp_k_per_s * elapsed,
+        supply_sp = ramped_setpoints(
+            inputs.supply_setpoint_now_c, supply_targets_c, supply_ramp_k_per_s, self.step_s, n_steps
         )
-        flow_sp = inputs.flow_setpoint_now_lpm + np.clip(
-            flow_targets_lpm[:, None] - inputs.flow_setpoint_now_lpm,
-            -flow_ramp_lpm_per_s * elapsed,
-            flow_ramp_lpm_per_s * elapsed,
+        flow_sp = ramped_setpoints(
+            inputs.flow_setpoint_now_lpm, flow_targets_lpm, flow_ramp_lpm_per_s, self.step_s, n_steps
         )
         flow_lpm = np.minimum(flow_sp, max_flow_lpm)
 
@@ -111,13 +130,12 @@ class CoolingSurrogate:
         supply_capacity = self.supply_mass * cp_supply + params.rack.supply_metal_heat_capacity_j_per_k
         return_capacity = self.return_mass * cp_return + params.rack.return_metal_heat_capacity_j_per_k
 
-        n_candidates = len(supply_targets_c)
         t_chip = np.full(n_candidates, inputs.t_chip_c)
         t_return = np.full(n_candidates, inputs.t_return_c)
         t_supply = np.full(n_candidates, inputs.t_supply_c)
         t_facility = np.full(n_candidates, inputs.t_facility_c)
         shape = (n_candidates, n_steps)
-        out_chip, out_return = np.empty(shape), np.empty(shape)
+        out_chip, out_return, out_supply = np.empty(shape), np.empty(shape), np.empty(shape)
         out_cooling, out_dh, out_water = np.empty(shape), np.empty(shape), np.empty(shape)
 
         step = self.step_s
@@ -135,7 +153,7 @@ class CoolingSurrogate:
             supply_eq = t_return - (q_hx - shaft_k) / (mass_flow[:, k] * cp_return)
             t_supply = supply_eq + (t_supply - supply_eq) * np.exp(-step * cap_k / supply_capacity)
 
-            q_it = inputs.load_w[k] * throttle_fraction(t_chip, params.rack)
+            q_it = load[:, k] * throttle_fraction(t_chip, params.rack)
             chip_eq = t_supply + q_it / (eps_k * cap_k)
             t_chip = chip_eq + (t_chip - chip_eq) * np.exp(-step * eps_k * cap_k / self.chip_capacity)
             return_eq = t_supply + eps_k * (t_chip - t_supply)
@@ -156,6 +174,7 @@ class CoolingSurrogate:
 
             out_chip[:, k] = t_chip
             out_return[:, k] = t_return
+            out_supply[:, k] = t_supply
             out_cooling[:, k] = (
                 pump_electrical[:, k] + self.fws_electrical_w + plant.fan_power_w + plant.chiller_power_w
             )
@@ -173,6 +192,7 @@ class CoolingSurrogate:
             flow_lpm=flow_lpm,
             t_chip_c=out_chip,
             t_return_c=out_return,
+            t_supply_c=out_supply,
             cooling_w=out_cooling,
             cost_per_h=cost_per_h,
             heat_recovered_w=out_dh,

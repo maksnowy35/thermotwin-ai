@@ -7,11 +7,22 @@ are approached at actuator ramp limits (Jadhav & Liu 2026: ramp constraints matt
 
 Objective per candidate: cooling electricity + spray water − sold district heat [$ / h], plus a
 small risk term that discourages sitting exactly on the margin and a move penalty against chatter.
+
+The surrogate is rack-lumped; the margin constraint is applied to the hottest tray instead, by
+scaling the predicted junction rise over supply with the hot-spot ratio fault detection measures
+across the trays. The offset-free bias then absorbs what the scaling misses.
+
+Contingency check: actuators ramp slowly (1 K/min, 60 L/min per min) while a junction heats up in
+tens of seconds, so a cheap operating point can be one the plant cannot leave in time. Every
+candidate is therefore also simulated through a nameplate burst announced two minutes into its
+plan, with the scheduler's usual notice: it follows its own targets until the announcement, then
+switches to the coldest supply and highest flow, and must not throttle. That keeps the plant
+where an emergency response still works. Candidates that fail are only used when nothing passes.
 """
 
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
 
@@ -42,6 +53,12 @@ class MpcConfig:
     move_weight_per_h: float = 0.01
     design_plant_approach_k: float = 3.0
     max_plant_approach_k: float = 8.0
+    # contingency: nameplate burst with the scheduler's usual notice, announced this far into the plan
+    contingency: bool = True
+    contingency_announced_s: float = 120.0
+    contingency_notice_s: float = 60.0
+    contingency_ramp_s: float = 10.0
+    contingency_margin_k: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -60,6 +77,9 @@ class MpcPlan:
     candidates: int
     solve_ms: float
     chip_bias_k: float = 0.0
+    hotspot_ratio: float = 1.0
+    # the chosen plan could also ride through an unannounced-until-next-solve nameplate burst
+    contingency_ready: bool = True
 
     def to_dict(self) -> dict:
         return {
@@ -77,6 +97,8 @@ class MpcPlan:
             "candidates": self.candidates,
             "solve_ms": round(self.solve_ms, 1),
             "chip_bias_k": round(self.chip_bias_k, 2),
+            "hotspot_ratio": round(self.hotspot_ratio, 3),
+            "contingency_ready": self.contingency_ready,
         }
 
 
@@ -95,6 +117,7 @@ class MpcSupervisor:
         self.plant_offset_k = self.config.design_plant_approach_k
         # offset-free MPC: measured-minus-predicted junction temperature, added to future predictions
         self.chip_bias_k = 0.0
+        self.hotspot_ratio = 1.0
         self.last_plan: MpcPlan | None = None
         self._next_solve_s = 0.0
 
@@ -172,6 +195,7 @@ class MpcSupervisor:
     def _solve(self, measured: Measurements, context: SupervisorContext, ramp_limited: bool) -> MpcPlan:
         started = time.perf_counter()
         config = self.config
+        self.hotspot_ratio = context.estimates.hotspot_ratio
         n_steps = int(config.horizon_s / config.step_s)
         horizon = config.step_s * np.arange(1, n_steps + 1)
         load_w = np.asarray(context.load_forecast(context.t_s + horizon), dtype=float)
@@ -184,7 +208,8 @@ class MpcSupervisor:
             ),
         )
         inputs = SurrogateInputs(
-            t_chip_c=measured.t_chip_c,
+            # the surrogate is rack-lumped: it starts from the average junction, the hot spot is scaled on top
+            t_chip_c=measured.t_chip_mean_c,
             t_return_c=measured.t_return_c,
             t_supply_c=measured.t_supply_c,
             t_facility_c=measured.t_facility_c,
@@ -215,7 +240,7 @@ class MpcSupervisor:
         flow_all = np.concatenate([coarse_flow.ravel(), fine_flow.ravel()])
         best, result, scores = self._evaluate(inputs, supply_all, flow_all, ramps, max_flow_lpm)
 
-        t_chip_best = result.t_chip_c[best] + self.chip_bias_k
+        t_chip_best = self._hottest_junction(result)[best] + self.chip_bias_k
         min_margin = float(self.params.rack.t_throttle_c - t_chip_best.max())
         plan = MpcPlan(
             solved_at_s=context.t_s,
@@ -229,14 +254,19 @@ class MpcSupervisor:
             cost_per_h=float(result.cost_per_h[best].mean()),
             min_margin_k=min_margin,
             feasible=bool(scores["violation"][best] <= 0.0),
+            contingency_ready=bool(scores["ready"][best]),
             candidates=len(supply_all),
             solve_ms=(time.perf_counter() - started) * 1000.0,
             chip_bias_k=self.chip_bias_k,
+            hotspot_ratio=self.hotspot_ratio,
         )
         if not plan.feasible:
             logger.warning("MPC found no candidate keeping %.1f K margin; best margin %.2f K",
                            config.min_margin_k, min_margin)
         return plan
+
+    def _hottest_junction(self, result: SurrogateResult) -> np.ndarray:
+        return result.t_supply_c + self.hotspot_ratio * (result.t_chip_c - result.t_supply_c)
 
     def _evaluate(
         self,
@@ -247,13 +277,35 @@ class MpcSupervisor:
         max_flow_lpm: float,
     ) -> tuple[int, SurrogateResult, dict[str, np.ndarray]]:
         config = self.config
-        result = self.surrogate.simulate(inputs, supply_targets, flow_targets, ramps[0], ramps[1], max_flow_lpm)
+        n_candidates = len(supply_targets)
+        if config.contingency:
+            # one surrogate call for both: rows [0, n) follow the forecast, rows [n, 2n) the contingency
+            n_steps = np.shape(inputs.load_w)[-1]
+            elapsed = config.step_s * np.arange(1, n_steps + 1)
+            switched = elapsed > config.contingency_announced_s
+            burst_share = np.clip((elapsed - config.contingency_announced_s - config.contingency_notice_s)
+                                  / config.contingency_ramp_s, 0.0, 1.0)
+            contingency_load = np.maximum(inputs.load_w, self.params.rack.nameplate_power_w * burst_share)
+            both = self.surrogate.simulate(
+                replace(inputs, load_w=np.vstack([np.broadcast_to(inputs.load_w, (n_candidates, n_steps)),
+                                                  np.broadcast_to(contingency_load, (n_candidates, n_steps))])),
+                np.vstack([np.repeat(supply_targets[:, None], n_steps, axis=1),
+                           np.where(switched, config.supply_min_c, supply_targets[:, None])]),
+                np.vstack([np.repeat(flow_targets[:, None], n_steps, axis=1),
+                           np.where(switched, max_flow_lpm, flow_targets[:, None])]),
+                ramps[0], ramps[1], max_flow_lpm,
+            )
+            result, contingency = _rows(both, slice(0, n_candidates)), _rows(both, slice(n_candidates, None))
+            contingency_limit = self.params.rack.t_throttle_c - config.contingency_margin_k
+            ready = (self._hottest_junction(contingency) + self.chip_bias_k).max(axis=1) <= contingency_limit
+        else:
+            result = self.surrogate.simulate(inputs, supply_targets, flow_targets, ramps[0], ramps[1], max_flow_lpm)
+            ready = np.ones(n_candidates, dtype=bool)
+
         t_limit = self.params.rack.t_throttle_c - config.min_margin_k
-        t_chip = result.t_chip_c + self.chip_bias_k
-        violation = np.maximum(
-            np.maximum((t_chip - t_limit).max(axis=1), (result.t_return_c - config.max_return_c).max(axis=1)),
-            0.0,
-        )
+        t_chip = self._hottest_junction(result) + self.chip_bias_k
+        exceedance = np.maximum(t_chip - t_limit, 0.0) + np.maximum(result.t_return_c - config.max_return_c, 0.0)
+        violation = exceedance.max(axis=1)
         margin = self.params.rack.t_throttle_c - t_chip
         energy_cost = result.cost_per_h.mean(axis=1)
         risk = config.risk_weight_per_h * np.exp(-margin / config.risk_scale_k).mean(axis=1)
@@ -264,8 +316,17 @@ class MpcSupervisor:
         objective = energy_cost + risk + moves
 
         feasible = violation <= 0.0
-        if np.any(feasible):
+        if np.any(feasible & ready):
+            best = int(np.argmin(np.where(feasible & ready, objective, np.inf)))
+        elif np.any(feasible):
+            # degraded plant: no plan is burst-ready any more, so at least hold the margin on the forecast
             best = int(np.argmin(np.where(feasible, objective, np.inf)))
         else:
-            best = int(np.argmin(violation + 1e-6 * objective))
-        return best, result, {"violation": violation, "objective": objective}
+            # nothing holds the margin: minimise the exceedance over the whole horizon (K s), not only its
+            # peak, so the plan still moves towards recovery when the early peak cannot be avoided
+            best = int(np.argmin(exceedance.sum(axis=1) * config.step_s + 1e-6 * objective))
+        return best, result, {"violation": violation, "objective": objective, "ready": ready}
+
+
+def _rows(result: SurrogateResult, rows: slice) -> SurrogateResult:
+    return SurrogateResult(**{f.name: getattr(result, f.name)[rows] for f in fields(result)})

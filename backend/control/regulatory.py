@@ -26,7 +26,9 @@ class Setpoints:
 @dataclass(frozen=True)
 class Measurements:
     t_s: float
+    # hottest junction in the rack (what throttles first) and the rack average
     t_chip_c: float
+    t_chip_mean_c: float
     t_return_c: float
     t_supply_c: float
     t_facility_c: float
