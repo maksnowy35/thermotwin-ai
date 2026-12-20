@@ -17,6 +17,8 @@ export interface MpcPlan {
   candidates: number;
   solve_ms: number;
   chip_bias_k: number;
+  hotspot_ratio: number;
+  contingency_ready: boolean;
 }
 
 export interface RunTotals {
@@ -38,7 +40,9 @@ export interface RunTotals {
 }
 
 export interface Telemetry {
+  /** hottest accelerator in the rack */
   t_chip: number;
+  t_chip_mean: number;
   t_return: number;
   t_supply: number;
   t_supply_sp: number;
@@ -77,6 +81,16 @@ export interface Telemetry {
   co2_kg_h: number;
   fouling_est: number;
   pump_health_est: number;
+  hotspot_ratio_est: number;
+  /** per tray, index 0 is the bottom tray (tray 1) */
+  tray_t_chip: number[];
+  tray_t_out: number[];
+  tray_flow_lpm: number[];
+  tray_throttle: number[];
+  /** 1-based tray number */
+  hottest_tray: number;
+  hotspot_k: number;
+  flow_spread_pct: number;
   supervisor: Record<string, number>;
   totals: RunTotals;
   plan?: MpcPlan;
@@ -98,11 +112,15 @@ export interface BurstStatus {
   level_kw: number;
 }
 
+export type ManifoldLayout = "U" | "Z";
+
 export interface ScenarioStatus {
   burst: BurstStatus | null;
   heatwave: boolean;
   hx_fouling: number;
   pump_health: number;
+  blocked_cold_plate: { tray: number; blocked_pct: number } | null;
+  manifold: ManifoldLayout;
   base_load_kw: number;
   nominal_ambient_c: number;
   nominal_rh_pct: number;
@@ -158,6 +176,7 @@ export type ScenarioAction =
   | "end_heatwave"
   | "fouling"
   | "pump_degradation"
+  | "cold_plate_blockage"
   | "clear_faults"
   | "clear_all";
 
@@ -166,6 +185,7 @@ export interface SettingsPatch {
   ambient_c?: number;
   rh_pct?: number;
   speed?: number;
+  manifold?: ManifoldLayout;
 }
 
 export interface SweepPoint {

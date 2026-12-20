@@ -39,7 +39,12 @@ function ProcessView({ frame }: { frame: Frame }) {
           <p className="text-[12.5px] text-muted">
             Pipes are coloured by coolant temperature; dash speed follows flow.
             {view === "mpc" && plan && (
-              <> MPC target: {fixed(plan.target_supply_c)} °C supply, {fixed(plan.target_flow_lpm, 0)} L/min, solved in {fixed(plan.solve_ms, 0)} ms.</>
+              <>
+                {" "}MPC target: {fixed(plan.target_supply_c)} °C supply, {fixed(plan.target_flow_lpm, 0)} L/min, solved
+                in {fixed(plan.solve_ms, 0)} ms
+                {plan.hotspot_ratio > 1.05 && <>, planning for a hot tray ({fixed(plan.hotspot_ratio, 2)}× the mean rise)</>}
+                {plan.contingency_ready ? "." : "; no reserve left for an unplanned burst."}
+              </>
             )}
           </p>
         </div>

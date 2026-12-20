@@ -25,6 +25,7 @@ function runSummary(run: RunRecord): string {
     const parts = [`${spec.burst_level_kw} kW burst`];
     if (spec.pump_efficiency_drop_pct) parts.push(`pump −${spec.pump_efficiency_drop_pct} %`);
     if (spec.hx_fouling_pct) parts.push(`fouling +${spec.hx_fouling_pct} %`);
+    if (spec.cold_plate_blockage_pct) parts.push(`cold plate ${spec.cold_plate_blockage_pct} % blocked`);
     if (spec.heatwave) parts.push("heatwave");
     return parts.join(", ");
   }

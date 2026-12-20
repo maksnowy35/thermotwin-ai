@@ -110,10 +110,10 @@ export function TelemetryCharts({ history, plan }: { history: CompactFrame[]; pl
   return (
     <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
       <ChartCard
-        title="GPU junction temperature, °C"
+        title="Hottest GPU junction, °C"
         description="Dashed violet line: the MPC's current 4-minute forecast."
         option={junction}
-        label="Line chart of junction temperature for baseline and MPC with the MPC forecast and the 85 degree throttle limit"
+        label="Line chart of the hottest junction temperature for baseline and MPC with the MPC forecast and the 85 degree throttle limit"
       />
       <ChartCard
         title="Coolant supply and return, °C"

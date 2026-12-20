@@ -63,3 +63,16 @@ export function coolantColor(temperatureC: number): string {
 }
 
 export const LEGEND_STOPS = [22, 30, 38, 47, 56].map((t) => ({ t, color: coolantColor(t) }));
+
+/*
+  Sequential junction-temperature scale for the rack heat map: one warm hue from a dark,
+  recessive tone (cool die) to a bright one at the 85 °C throttle point.
+*/
+export const JUNCTION_MIN_C = 40;
+export const JUNCTION_MAX_C = 85;
+const JUNCTION_STOPS = [hexToOklab("#323b46"), hexToOklab("#f0894f")];
+
+export function junctionColor(temperatureC: number): string {
+  const t = Math.min(Math.max((temperatureC - JUNCTION_MIN_C) / (JUNCTION_MAX_C - JUNCTION_MIN_C), 0), 1);
+  return oklabToHex(mix(JUNCTION_STOPS[0], JUNCTION_STOPS[1], t));
+}

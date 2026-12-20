@@ -26,6 +26,7 @@ async def meta(request: Request) -> dict:
              "description": "240 s look-ahead, co-optimises flow and supply temperature"},
         ],
         "rack": asdict(params.rack),
+        "manifold": asdict(params.manifold),
         "economics": asdict(params.economics),
         "chiller": asdict(params.chiller),
         "district_heating": asdict(params.district_heating),
