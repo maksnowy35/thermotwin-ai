@@ -108,7 +108,10 @@ def _call(context: ToolContext, name: str, args: dict, trace: list[dict]) -> dic
 def _delta(faulted: float, nominal: float | None, unit: str, digits: int = 1) -> str:
     if nominal is None:
         return ""
-    return f" ({faulted - nominal:+.{digits}f} {unit} vs healthy)"
+    delta = faulted - nominal
+    if abs(delta) < 0.5 * 10**-digits:
+        return " (same as healthy)"
+    return f" ({delta:+.{digits}f} {unit} vs healthy)"
 
 
 def _render_counterfactual(result: dict) -> str:
@@ -166,8 +169,13 @@ def _render_counterfactual(result: dict) -> str:
                             f"(FDD estimates pump health at {run['pump_health_estimate']:.2f}).")
     if "baseline" in runs and "mpc" in runs:
         saving = 1.0 - runs["mpc"]["average_cooling_kw"] / max(runs["baseline"]["average_cooling_kw"], 1e-6)
-        findings.append(f"- MPC needs {saving * 100:.0f} % less cooling power than the baseline in this scenario while "
-                        f"keeping ≥ {runs['mpc']['min_margin_k']:.1f} K margin.")
+        margin = runs["mpc"]["min_margin_k"]
+        if saving >= 0.0:
+            findings.append(f"- MPC needs {saving * 100:.0f} % less cooling power than the baseline in this scenario while "
+                            f"keeping ≥ {margin:.1f} K margin.")
+        else:
+            findings.append(f"- MPC needs {-saving * 100:.0f} % more cooling power than the baseline here: it runs closer "
+                            f"to the limit, so it pays to win back the margin the faults took (≥ {margin:.1f} K kept).")
     if not any(run["throttle_s"] > 0 for run in runs.values()):
         findings.append("- Neither controller reaches the 85 °C throttle point.")
 

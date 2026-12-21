@@ -10,6 +10,7 @@ import { Markdown } from "./Markdown";
 
 const SUGGESTIONS = [
   "Run a counterfactual: what happens if pump efficiency drops by 30% during a 150 kW burst?",
+  "What if half of one tray's cold-plate channels clog during a 150 kW burst?",
   "Diagnose the current anomalies",
   "What is the status right now?",
   "Which flow and cold-plate design sits at the knee of the Pareto front?",
