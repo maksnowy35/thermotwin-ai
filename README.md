@@ -5,11 +5,13 @@ coolant distribution unit (VFD pump, plate heat exchanger, control valve) and a 
 that sells waste heat to a district-heating network before it spends electricity on fans or a
 trim chiller. Two control strategies run side by side on the same disturbances: a legacy
 rule-based PID baseline and a model predictive controller that looks four minutes ahead at the
-job scheduler's planned load. You can inject a training burst, a heatwave, heat-exchanger
-fouling or pump cavitation and watch both plants respond, then ask an engineering copilot
-what-if questions that it answers by running real closed-loop simulations.
+job scheduler's planned load. The rack is resolved into its 18 compute trays, fed in parallel
+by real manifolds, so flow maldistribution and hot spots are part of the physics. You can inject
+a training burst, a heatwave, heat-exchanger fouling, pump cavitation or a blocked cold plate and
+watch both plants respond, then ask an engineering copilot what-if questions that it answers by
+running real closed-loop simulations.
 
-![Live twin: P&ID coloured by coolant temperature, baseline vs MPC KPIs, synchronized telemetry](docs/screenshots/live-twin.png)
+![Live twin: P&ID with the per-tray rack heat map, baseline vs MPC KPIs, synchronized telemetry](docs/screenshots/live-twin.png)
 
 There is no mocked data: every number on screen comes from an RK45 integration of energy
 balances whose closure is tested to 10⁻⁷ at steady state.
@@ -22,36 +24,59 @@ pump wear injected together at minute 20):
 
 | Metric (30 min scenario) | Baseline PID | AI MPC |
 |---|---|---|
-| Cooling energy | 4.979 kWh | 1.218 kWh |
-| Average pPUE | 1.0846 | 1.0207 |
-| Pump / fan / chiller energy | 1.915 / 2.114 / 0.951 kWh | 0.967 / 0.251 / 0.000 kWh |
-| Heat sold to district heating | 19.9 kWh | 26.0 kWh |
-| Spray water | 117.4 L | 2.5 L |
+| Cooling energy | 4.979 kWh | 1.224 kWh |
+| Average pPUE | 1.0846 | 1.0208 |
+| Pump / fan / chiller energy | 1.915 / 2.114 / 0.951 kWh | 0.972 / 0.252 / 0.000 kWh |
+| Heat sold to district heating | 19.9 kWh | 25.9 kWh |
+| Spray water | 117.4 L | 2.4 L |
 | Net energy cost (incl. IT power) | $9.17 | $8.11 |
-| Peak junction temperature | 68.0 °C | 80.5 °C |
-| Minimum margin to throttling | 17.0 K | 4.5 K |
+| Peak junction temperature (hottest tray) | 68.1 °C | 80.5 °C |
+| Minimum margin to throttling | 16.9 K | 4.5 K |
 | Time throttled | 0 s | 0 s |
 
-The MPC used **75 % less cooling energy**, sold 31 % more heat and almost no spray water, by
+The MPC used **75 % less cooling energy**, sold 30 % more heat and almost no spray water, by
 running the loop warmer and slower. The cost is thermal margin: it is designed to keep 5 K,
 and when fouling and pump wear were injected at the same moment during the heatwave the margin
 dipped to 4.5 K for about a minute before the fault detector's estimates re-tuned the model. No
 GPU throttled. The relative saving is large because the baseline is deliberately conservative
 and the boundary is one rack; facility-level studies report 20–30 %.
 
+### Hot spots
+
+Half of tray 12's cold-plate micro-channels blocked at minute 1, a 150 kW burst at minute 4
+(same script, 10 simulated minutes):
+
+| Blocked cold plate + burst | Baseline PID | AI MPC | MPC without contingency check |
+|---|---|---|---|
+| Cooling energy | 0.885 kWh | 0.840 kWh | 0.890 kWh |
+| Peak junction (tray 12) | 77.3 °C | 82.2 °C | 85.1 °C |
+| Minimum margin to throttling | 7.7 K | 2.8 K | −0.1 K |
+| Time throttled | 0 s | 0 s | 6 s |
+
+The blocked tray gets about 60 % of the mean tray flow and runs 6–14 K above the rack median,
+depending on load and controller; a rack-lumped model would only see the mean. Both controllers
+raise a hot-spot alarm naming the tray within 15–25 s. The MPC then plans for the hottest tray,
+and its contingency check (every plan must survive a nameplate burst announced mid-plan) keeps
+it out of throttling. Without the check it had settled at a cheap operating point it could not
+leave in time: tray 12 throttled for 6 s, and catching up cost chiller power, so it used more
+energy too. On a degraded rack the MPC's advantage over the baseline shrinks to 5 %.
+
+![Rack heat map with a blocked cold plate: tray 12 starved of flow and outlined as the hot spot](docs/screenshots/hot-spot.png)
+
 ## What is inside
 
 | Area | Implementation |
 |---|---|
 | Fluid properties | 30 vol% propylene glycol: ρ, c_p, μ, k as functions of T, fitted to DOWCAL 200 datasheet values; water for the facility side |
-| Thermal model | 4 lumped capacitances (junction, return, supply, facility loop) + 5 energy accumulators, `scipy.integrate.solve_ivp(method="RK45")` per 1 s control interval |
-| Cold plates | ε-NTU closure of the `(T_chip − T_coldplate)/R_th` term, flow-dependent `R_th`, DVFS throttling above 85 °C |
+| Thermal model | 18 tray junction nodes + return, supply and facility-loop nodes + 5 energy accumulators, `scipy.integrate.solve_ivp(method="RK45")` per 1 s control interval |
+| Cold plates | ε-NTU closure of the `(T_chip − T_coldplate)/R_th` term per tray, flow-dependent `R_th`, DVFS throttling per tray above 85 °C, blocked micro-channel fault |
+| Rack manifolds | U- or Z-type supply and return headers with tee momentum (static regain, combining loss) and Darcy friction; per-tray flow split by fixed point + Newton, cached |
 | Hydraulics | Darcy–Weisbach piping (Swamee–Jain), laminar + inertial cold-plate Δp, chevron-plate HX Δp, VFD pump curve with affinity laws and impeller health |
 | CDU heat exchanger | Counterflow ε-NTU, UA scaled with flow and properties (`Nu ∝ Re^0.7 Pr^0.4`), fouling resistance |
 | Plant | District-heating recovery HX → dry cooler with adiabatic pads (wet-bulb via Stull 2011) → air-cooled trim chiller with Carnot-adjusted COP |
 | KPIs | pPUE, WUE, margin to throttling, net energy cost ($/h), CO₂ |
-| Control | Shared PI regulatory layer; baseline rules vs MPC (vectorised physics surrogate, ramp limits, scheduler look-ahead, offset-free bias, adaptive plant approach) |
-| Fault detection | Residuals: measured vs clean-model UA (fouling), inverted pump curve (impeller health); hysteresis alarms stored in SQLite |
+| Control | Shared PI regulatory layer; baseline rules vs MPC (vectorised physics surrogate, ramp limits, scheduler look-ahead, offset-free bias, adaptive plant approach, hottest-tray scaling, burst contingency check) |
+| Fault detection | Residuals: measured vs clean-model UA (fouling), inverted pump curve (impeller health), per-tray junction spread (hot spots); hysteresis alarms stored in SQLite |
 | Design sweep | Flow × cold-plate resistance × supply temperature, all stacked into one vectorised RK45 call; Pareto front + knee |
 | Copilot | Tool calling over plain HTTP (OpenAI-compatible incl. Ollama / LM Studio, Anthropic) with an offline deterministic engine as default |
 | Frontend | React 19, TypeScript, Vite, Tailwind v4, ECharts; live SVG P&ID; SSE telemetry |
@@ -93,7 +118,7 @@ its offline engine, which parses the question, calls the same tools and renders 
 **Tests and checks**
 
 ```bash
-make test        # 68 pytest tests: physics, control, API, copilot
+make test        # 103 pytest tests: physics, manifolds, control, API, copilot
 make lint        # ruff + mypy + tsc
 make benchmark   # the results table above
 ```
@@ -141,13 +166,13 @@ flowchart LR
 
 ```
 backend/
-  physics/     properties, psychrometrics, hydraulics, heat_exchanger, cold_plate, plant, loop_model (RK45), kpis
+  physics/     properties, psychrometrics, hydraulics, manifold, heat_exchanger, cold_plate, plant, loop_model (RK45), kpis
   control/     pid, regulatory (shared PI layer), baseline, mpc, surrogate (vectorised model for the MPC)
   sim/         scenario, closed_loop, fdd, twin, counterfactual, pareto
   ai/          tools, local_agent (offline), providers (HTTP tool loops), copilot
   db/          SQLAlchemy 2 async models and repository
   app/         FastAPI factory, routers, settings, session manager
-  tests/       test_physics, test_control, test_api, test_copilot
+  tests/       test_physics, test_manifold, test_control, test_api, test_copilot
   scripts/     benchmark.py
 frontend/src/  components (PidDiagram, KpiBoard, TelemetryCharts, ParetoExplorer, CopilotDrawer, ...), hooks, lib
 docs/          PHYSICS.md (full formulation), DEPLOY.md, DEVELOPMENT.md, screenshots
@@ -167,7 +192,10 @@ h(T_{hx,out}) = h(T_{ret}) - \frac{\varepsilon_{hx} C_{min}(T_{ret} - T_{fws})}{
 
 $$m_f c_w \frac{dT_{fws}}{dt} = \dot m_f c_w\,(T_{plant,out} - T_{fws}) + P_{shaft,f}$$
 
-At steady state these reduce to $\dot Q = \dot m c_p \Delta T$ across the rack, CDU duty = IT heat +
+These are written for one rack-equivalent node. In the model each of the 18 trays has its own
+chip equation with its share $s_i\dot m$ of the flow (from the manifold network) and its own
+throttling; the return node receives $\sum_i \dot q_{cp,i}$, which is what mixing the tray outlets gives.
+At steady state the equations reduce to $\dot Q = \dot m c_p \Delta T$ across the rack, CDU duty = IT heat +
 pump work, and rejected heat = IT heat + both pumps' work. Hydraulics:
 $\Delta p_{pump} = h^2 n^2 H_0 - b\dot V^2$, $P_{pump} = \dot V\Delta p / (\eta_{hyd}\eta_{motor})$.
 Chiller: $COP = \eta_{II}\,T_{evap}/(T_{cond} - T_{evap})$ with $T_{cond}$ = dry-bulb + 12 K.
@@ -188,6 +216,14 @@ measured junction error (offset-free MPC). The fault detector's UA and pump-heal
 fed back into the surrogate, and a supply-temperature reset lowers the plant setpoint when the CDU
 valve saturates. Both modes share the same PI loops, so the comparison isolates the setpoints.
 
+The surrogate is rack-lumped, but the margin is enforced on the hottest tray: the predicted
+junction rise over supply is scaled by the hottest-to-mean ratio the fault detector measures
+across the trays. Ramp-limited actuators also need a reserve: every candidate is run through a
+second scenario in which a nameplate burst is announced two minutes into its plan, after which it
+switches to the coldest supply and highest flow it can reach. Candidates that would throttle are
+only used when nothing else holds the margin. On the healthy-rack benchmark this moved cooling
+energy by 0.5 %; with a blocked cold plate it is what prevents throttling (table above).
+
 "AI" here means model-based optimisation, not a neural network: the decision logic is fully
 explainable and every plan is shown on screen (the dashed forecast on the junction chart).
 
@@ -196,8 +232,10 @@ explainable and every plan is shown on screen (the dashed forecast on the juncti
 The detector compares the plant with a clean model of itself. Fouling appears as the ratio of
 the clean-model UA to the measured UA (duty / LMTD); after an injected +40 % resistance the
 estimate crosses the alarm threshold within about 15 simulated seconds and settles at 0.40. Pump wear comes from inverting the pump curve with
-measured flow, Δp and speed (estimated 0.75 for an injected 0.75). Threshold crossings with
-hysteresis become anomaly events in SQLite.
+measured flow, Δp and speed (estimated 0.75 for an injected 0.75). Hot spots come from the
+per-accelerator junction temperatures every GPU reports: a tray more than 5 K above the rack
+median at equal power raises an alarm naming the tray. Threshold crossings with hysteresis become
+anomaly events in SQLite.
 
 The copilot's tools are `get_live_telemetry`, `run_counterfactual` (with/without faults, both
 controllers), `diagnose_faults` and `run_pareto_sweep`. LLM output is never used to drive the
@@ -209,17 +247,20 @@ English and Polish questions such as *"What happens if pump efficiency drops by 
 
 ## Verification
 
-`backend/tests` (68 tests, about 30 s):
+`backend/tests` (103 tests, about 45 s):
 
 | Check | Result |
 |---|---|
-| Steady-state energy balance (rack, CDU, plant, whole system) | closes to ~10⁻⁷ (spec < 10⁻³) |
+| Steady-state energy balance (rack, CDU, plant, whole system) | closes to ~10⁻⁷ (target < 10⁻³) |
 | Transient bookkeeping: E_IT + E_pumps − E_rejected = ΔU | closes to ~10⁻¹³ over 20 min of steps |
 | ε-NTU bounds | 0 < ε < 1 over 400 Hypothesis samples; monotone in NTU and C_r |
 | Monotonicity | rack ΔT and junction rise fall strictly with flow (140 → 330 L/min) |
 | Property fits | PG30 within 0.3 % (ρ), 0.5 % (c_p), 2 % (k), 3 % (μ) of datasheet points |
+| Tray resolution | 18 equal trays reproduce the lumped rack to 10⁻⁶ K; tray outlets mix exactly to the return temperature; energy closes with uneven shares and a blocked plate |
+| Manifolds | flow conserved to 10⁻¹²; friction-dominated headers favour Z-type, momentum-dominated U-type; network Δp within 1 % of the lumped curve |
 | Control | baseline holds 32.0 °C / 3.00 bar; MPC ramp limits respected; look-ahead before a burst; no throttling |
-| Fault detection | fouling estimate 0.40 ± 0.05, pump health 0.75 ± 0.03, no false alarms when healthy |
+| Fault detection | fouling estimate 0.40 ± 0.05, pump health 0.75 ± 0.03, blocked tray named, no false alarms when healthy |
+| Hot spots | MPC keeps a half-blocked tray out of throttling through a burst; the contingency check buys > 1.5 K of margin |
 | API / copilot | SSE stream, validation, persistence; OpenAI and Anthropic tool loops against mocked endpoints |
 
 CI (`.github/workflows/ci.yml`) runs ruff, mypy, pytest, the frontend type-check/build and a
@@ -227,10 +268,14 @@ Docker build.
 
 ## Engineering trade-offs
 
-* **Lumped rack instead of per-GPU nodes.** 72 identical packages in parallel are exactly one
-  node with scaled capacity and conductance, so the junction temperature is right for uniform
-  load and flow. It cannot show flow maldistribution or hot spots; that needs a manifold network
-  model and is the next step.
+* **Trays, not packages.** The 4 packages of a tray share a cold-plate loop and get the same
+  flow, so one node per tray loses nothing; the 18 trays are what the manifolds share flow
+  between. The pump still works against the lumped system curve and the network only decides
+  the split, so a blocked tray's extra ~3.5 % of rack pressure drop is ignored.
+* **Hot-spot scaling instead of a tray-resolved surrogate.** The MPC's surrogate stays lumped
+  (115 candidates × 48 steps in ~15 ms); scaling its junction rise by the measured
+  hottest-to-mean ratio, with the offset-free bias on top, tracks the hottest tray to about
+  0.5 K at steady state.
 * **ε-NTU cold-plate closure.** A mean-temperature closure lets the outlet exceed the chip at low
   flow; ε-NTU keeps the model physical at any flow and still reduces to the resistance form.
 * **Enthalpy-consistent advection.** With temperature-dependent c_p, a plain `ṁ c_p ΔT` would leave
@@ -273,7 +318,8 @@ included), Railway and Fly.io.
 
 ## Limitations
 
-The parameters describe a representative rack, CDU and plant, not a specific vendor. The rack is
-lumped (see above), the facility loop is a dedicated slice rather than a shared header, the
+The parameters describe a representative rack, CDU and plant, not a specific vendor. Packages
+within a tray are identical and the pump sees the lumped system curve (see above), the facility
+loop is a dedicated slice rather than a shared header, the
 district-heating network accepts heat above its 30 °C return without a booster heat pump, and
 the trim chiller has no part-load curve. The load ripple is deterministic and stylised.

@@ -5,6 +5,8 @@ Runs the canned 30-minute scenario used in the README and prints a markdown tabl
   5-20 min  150 kW training burst       (announced 60 s ahead by the scheduler)
   15 min    heatwave ramps to 38 °C     (over 2 minutes)
   20 min    HX fouling +40 % and pump impeller wear -25 %, injected together
+and a shorter hot-spot scenario: half of tray 12's cold-plate channels blocked at minute 1, a
+150 kW burst at minute 4, run for the baseline, the MPC and the MPC without its contingency check.
 Usage:  python scripts/benchmark.py   (from backend/)
 """
 
@@ -14,9 +16,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from control.baseline import BaselineSupervisor
+from control.mpc import MpcConfig, MpcSupervisor
 from physics.loop_model import LoopInputs, LoopModel
 from physics.params import DEFAULT_PARAMS
 from physics.psychrometrics import wet_bulb_stull
+from sim.closed_loop import ClosedLoopPlant, RunningTotals
+from sim.scenario import Scenario
 from sim.twin import TwinSession
 
 
@@ -33,6 +39,18 @@ def run_scenario() -> dict:
         for _ in range(12):
             twin.advance(5.0)
     return twin.summary()
+
+
+def blocked_plate_scenario(plant: ClosedLoopPlant) -> RunningTotals:
+    scenario = Scenario()
+    plant.initialise(scenario, warmup_s=300.0)
+    for second in range(600):
+        if second == 60:
+            scenario.block_cold_plate()
+        if second == 240:
+            scenario.schedule_burst(plant.t_s)
+        plant.step(scenario)
+    return plant.totals
 
 
 def transient_energy_closure() -> float:
@@ -72,6 +90,25 @@ def main() -> None:
         print(f"| {label} | {base[key]:.{digits}f}{suffix} | {mpc[key]:.{digits}f}{suffix} |")
     saving_pct, cost_saving = summary["cooling_energy_saving_pct"], summary["cost_saving"]
     print(f"\nCooling energy saving: {saving_pct:.1f} %, cost saving ${cost_saving:.2f}")
+
+    runs = {
+        "Baseline PID": ClosedLoopPlant(DEFAULT_PARAMS, BaselineSupervisor()),
+        "AI MPC": ClosedLoopPlant(DEFAULT_PARAMS, MpcSupervisor(DEFAULT_PARAMS)),
+        "MPC, no contingency check": ClosedLoopPlant(
+            DEFAULT_PARAMS, MpcSupervisor(DEFAULT_PARAMS, MpcConfig(contingency=False))
+        ),
+    }
+    totals = {name: blocked_plate_scenario(plant) for name, plant in runs.items()}
+    print("\n| Blocked cold plate + burst (10 min) | " + " | ".join(totals) + " |")
+    print("|---|" + "---|" * len(totals))
+    for label, unit, key, digits in (
+        ("Cooling energy", "kWh", "cooling_kwh", 3),
+        ("Peak junction (hottest tray)", "°C", "peak_t_chip_c", 1),
+        ("Minimum margin to throttling", "K", "min_margin_k", 1),
+        ("Time throttled", "s", "throttle_s", 0),
+    ):
+        cells = " | ".join(f"{getattr(run, key):.{digits}f} {unit}" for run in totals.values())
+        print(f"| {label} | {cells} |")
     print(f"Transient energy closure error: {transient_energy_closure():.2e} (target < 1e-3)")
     print(f"Wall time: {time.perf_counter() - started:.1f} s")
 

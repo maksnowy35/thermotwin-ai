@@ -7,7 +7,7 @@ converted to K only where an absolute temperature is required (Carnot COP).
 ## 1. System boundary
 
 ```
- GPU rack (72 cold-plated packages)          CDU                      Facility plant
+ GPU rack (18 trays x 4 packages)            CDU                      Facility plant
  ┌──────────────┐  T_ret   ┌─────────────┐  T_fwr  ┌──────────────────────────────────────────┐
  │ chip node    │────────▶│ plate HX     │───────▶│ DH recovery HX → dry cooler → trim chiller │
  │ cold plates  │          │ (ε-NTU)      │         │ (district   (adiabatic   (air-cooled,       │
@@ -18,9 +18,11 @@ converted to K only where an absolute temperature is required (Carnot COP).
 
 * **TCS** (technology cooling system) — the rack-side glycol loop driven by the CDU VFD pump.
 * **FWS** (facility water system) — water loop between CDU and the heat-rejection plant.
-* The 150 kW rack is lumped into one *rack-equivalent* package: 72 identical packages in
-  parallel are exactly equivalent to one node with 72× the heat capacity, 72× the
-  conductance and 72× the flow, so the per-package junction temperature equals the lumped one.
+* The 150 kW rack has 18 compute trays of 4 accelerator packages. The trays are parallel
+  branches between a vertical supply header and a return header (section 4a), so they can get
+  different flows. Each tray is one node: its 4 identical packages in parallel are exactly one
+  node with 4× the capacity, conductance and flow. With equal flow shares and clean cold plates
+  the 18 tray nodes reduce exactly to one rack-equivalent node (tested to 10⁻⁶ K).
 
 ## 2. Coolant properties (PG30, 30 vol% propylene glycol)
 
@@ -46,13 +48,18 @@ Facility water: ρ from Tanaka et al. (2001), μ from the Vogel equation, c_p = 
 
 ## 3. Transient lumped-capacitance model (RK45)
 
-State vector (4 temperatures + 5 energy accumulators used for verification):
+State vector (18 tray junctions, 3 fluid temperatures, 5 energy accumulators used for verification):
 
-$$x = [T_{chip},\ T_{ret},\ T_{sup},\ T_{fws},\ E_{IT},\ E_{pump,TCS},\ E_{HX},\ E_{rej},\ E_{pump,FWS}]$$
+$$x = [T_{chip,1},\dots,T_{chip,18},\ T_{ret},\ T_{sup},\ T_{fws},\ E_{IT},\ E_{pump,TCS},\ E_{HX},\ E_{rej},\ E_{pump,FWS}]$$
 
-**Chip node** (junction + package + cold-plate base):
+**Tray chip node** (4 × junction + package + cold-plate base), tray $i$ with flow share $s_i$
+from the manifold network:
 
-$$C_{chip}\frac{dT_{chip}}{dt} = \dot Q_{IT}(t)\,\varphi(T_{chip}) - \dot q_{cp}$$
+$$\frac{C_{chip}}{18}\frac{dT_{chip,i}}{dt} = \frac{\dot Q_{IT}(t)}{18}\,\varphi(T_{chip,i}) - \dot q_{cp,i}$$
+
+The equations below are written for one rack-equivalent node; per tray, replace $\dot m$ by
+$s_i\dot m$ and $R_{th}$ by the tray's value. The return node receives $\sum_i \dot q_{cp,i}$, which
+is exactly what mixing the 18 tray outlets in the return header gives.
 
 **Cold-plate heat rate** — the classic $(T_{chip} - T_{coldplate})/R_{th}$ term, closed with the
 ε-NTU relation for an isothermal wall so that the coolant can never leave hotter than the chip:
@@ -85,6 +92,11 @@ $$\varphi = \mathrm{clip}\!\left(1 - (1-\varphi_{min})\frac{T_{chip}-T_{max}}{\D
 At steady state the model reduces to $\dot Q_{IT} = \dot m c_p (T_{ret} - T_{sup})$ and
 $T_{chip} = T_{sup} + \dot Q_{IT}/(\varepsilon_{cp}\dot m c_p)$.
 
+**Blocked micro-channels** (fault): a share $b$ of one tray's cold-plate channels blocked. The
+open channels keep $(1-b)$ of the wetted area but carry the whole tray flow faster; with
+$h \propto v^{0.5}$ the convective conductance at equal tray flow scales as $(1-b)^{0.5}$, and the
+tray also gets less flow (section 4a).
+
 ## 4. Hydraulics and pumping power
 
 TCS system pressure drop, evaluated with temperature-dependent ρ and μ:
@@ -108,6 +120,42 @@ $$P_{shaft} = \frac{\dot V\,\Delta p}{\eta_{hyd}},\quad P_{el} = \frac{P_{shaft}
 \eta_{hyd} = h\,\eta_{BEP}\left[1 - \left(\frac{\dot V}{n\dot V_{BEP}} - 1\right)^2\right]$$
 
 This is the familiar $P_{pump} = \dot m\Delta P/(\rho\,\eta_{pump})$ with $\eta_{pump} = \eta_{hyd}\eta_{motor+VFD}$.
+
+## 4a. Rack manifolds and the flow split between trays
+
+Each tray branch (4 cold plates in parallel, quick disconnects, hoses) follows
+
+$$\Delta p_i = a_i q_i + c_i q_i^2,\qquad
+a_i = \frac{f_v\,\Delta p_{cp,ref}\,\mu/\mu_{ref}}{q_{ref}(1-b_i)},\qquad
+c_i = \left[\frac{(1-f_v)\Delta p_{cp,ref}}{(1-b_i)^2} + \Delta p_{loc,ref}\right]\frac{\rho/\rho_{ref}}{q_{ref}^2}$$
+
+with $q_{ref}$ = 230/18 L/min and $\Delta p_{loc,ref}$ = 0.36 bar for the quick disconnects and hoses.
+The vertical headers (42 mm bore, one tee per 2U tray) change pressure along the height:
+
+| Header effect | Law, per tee or segment |
+|---|---|
+| Supply header (dividing), static regain where it slows down | $+C_{div}\,\tfrac{\rho}{2}(W_{in}^2 - W_{out}^2)$, $C_{div} = 0.8$ |
+| Return header (combining), branch inflow has no axial momentum | $-C_{comb}\,\tfrac{\rho}{2}(W_{out}^2 - W_{in}^2)$, $C_{comb} = 2$ |
+| Wall friction between tees | $-f\,\tfrac{L}{D}\tfrac{\rho W^2}{2}$, Swamee–Jain |
+
+U-type: supply enters and return leaves at the bottom; Z-type: return leaves at the top (reverse
+return). The branch flows solve $\Delta p_i(q_i) = p_{s,i}(q) - p_{r,i}(q)$ with $\sum q_i = \dot V$:
+a relaxed fixed point on the flows, and inside it a Newton solve for the inlet pressure (the summed
+branch flow is increasing and concave in it). It converges in about 13 iterations. Shares move by
+well under 0.1 % per L/min, so they are cached on a 1 L/min × 1 K grid.
+
+Which layout is more uniform depends on the regime. With friction-dominated headers Z-type wins
+(equal path lengths); with momentum-dominated headers U-type wins, because static regain in the
+supply header rises along the height like the return header's pressure does. In this rack the tee
+momentum dominates: at 230 L/min (2.8 m/s in the header) each header loses about 1 kPa to friction,
+against 2.8 kPa of static regain in the supply header and 7.8 kPa of combining loss in the return
+header. U-type then spreads the tray flows by 3.5 % and Z-type by 5.3 %; both regimes are
+reproduced in `tests/test_manifold.py`.
+
+The branch-local loss is calibrated so that the network's inlet-to-outlet pressure drop matches
+the lumped cold-plate + manifold terms of section 4 within 0.3 % from 150 to 330 L/min. The pump
+works against the lumped system curve; the network decides only how the flow is shared (a blocked
+tray adds ≈ 3.5 % to the rack's pressure drop, which the lumped curve does not see).
 
 ## 5. CDU plate heat exchanger (ε-NTU, counterflow)
 
@@ -142,7 +190,7 @@ Wet-bulb temperature from dry-bulb and RH via Stull (2011).
 |---|---|
 | pPUE | $(P_{IT} + P_{cooling})/P_{IT}$, cooling = TCS pump + FWS pump + fans + chiller |
 | WUE | site water use [L/h] / IT power [kW] → L/kWh |
-| Thermal margin | $T_{max} - T_{chip}$ |
+| Thermal margin | $T_{max} - \max_i T_{chip,i}$ (hottest tray) |
 | Net energy cost | $(P_{IT} + P_{cooling})\,c_e + \dot V_{water} c_w - \dot q_{DH} c_{heat}$ [$/h] |
 | CO₂ | grid emissions of $P_{IT} + P_{cooling}$ minus boiler emissions displaced by recovered heat |
 
@@ -152,3 +200,8 @@ Wet-bulb temperature from dry-bulb and RH via Stull (2011).
 * Transient: $E_{IT} + E_{pump} - E_{rej} = \Delta U$ (stored energy) to < 0.1 % of throughput.
 * ε-NTU: $0 < \varepsilon < 1$ over a property-based random sweep; monotone in NTU, anti-monotone in $C_r$.
 * Monotonicity: higher flow → lower rack ΔT and lower junction temperature at constant load.
+* Tray resolution: 18 equal trays reproduce the lumped rack to 10⁻⁶ K; tray outlets mix exactly to
+  the return temperature; energy closes with uneven shares and a blocked plate.
+* Manifolds (`tests/test_manifold.py`): flow conservation to 10⁻¹², each branch on its own curve,
+  even split with ideal headers, the friction and momentum regimes, calibration against the lumped
+  pressure drop, the blocked tray is the starved one.
