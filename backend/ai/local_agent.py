@@ -23,6 +23,9 @@ INTENT_PRIORITY = ("counterfactual", "diagnose", "pareto", "status")
 PUMP_WORDS = ("pump", "impeller", "cavitation", "efficiency", "vfd", "pomp", "wirnik", "kawitac")
 FOULING_WORDS = ("foul", "exchanger", " hx", "resistance", "scal", "zanieczy", "wymienni")
 BLOCKAGE_WORDS = ("clog", "block", "cold plate", "cold-plate", "channel", "zatk", "zablok", "płyt", "plyt")
+# whole words only: "tim" must not match "time"
+TIM_PATTERN = re.compile(r"\b(?:tim|thermal (?:paste|interface)|interface material|pasta|interfejs\w*|ag(?:e)?ing|"
+                         r"\w*starz\w*)\b")
 AMBIENT_WORDS = ("ambient", "outside", "outdoor", "heatwave", "heat wave", "temperature", "otoczen", "upał", "upal")
 
 PERCENT_PATTERN = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
@@ -42,7 +45,8 @@ def classify_intent(message: str) -> str:
     for intent in INTENT_PRIORITY:
         if any(keyword in text for keyword in INTENT_KEYWORDS[intent]):
             return intent
-    if PERCENT_PATTERN.search(text) and any(word in text for word in PUMP_WORDS + FOULING_WORDS + BLOCKAGE_WORDS):
+    fault_words = PUMP_WORDS + FOULING_WORDS + BLOCKAGE_WORDS
+    if PERCENT_PATTERN.search(text) and (any(word in text for word in fault_words) or TIM_PATTERN.search(text)):
         return "counterfactual"
     return "help"
 
@@ -51,21 +55,27 @@ def _number(raw: str) -> float:
     return float(raw.replace(",", "."))
 
 
-def _distance_to(text: str, position: int, words: tuple[str, ...]) -> int:
-    distances = [abs(match.start() - position) for word in words for match in re.finditer(re.escape(word), text)]
-    return min(distances, default=10_000)
+def _distance_to(text: str, position: int, words: tuple[str, ...] | re.Pattern[str]) -> int:
+    if isinstance(words, re.Pattern):
+        matches = list(words.finditer(text))
+    else:
+        matches = [match for word in words for match in re.finditer(re.escape(word), text)]
+    return min((abs(match.start() - position) for match in matches), default=10_000)
 
 
 def extract_counterfactual_args(message: str) -> dict:
     text = message.lower()
     args: dict = {}
 
+    # "resistance" belongs to the thermal interface when one is mentioned, otherwise to the HX
+    fouling_words = tuple(w for w in FOULING_WORDS if w != "resistance") if TIM_PATTERN.search(text) else FOULING_WORDS
     for match in PERCENT_PATTERN.finditer(text):
         value = _number(match.group(1))
         distances = {
             "pump_efficiency_drop_pct": _distance_to(text, match.start(), PUMP_WORDS),
-            "hx_fouling_pct": _distance_to(text, match.start(), FOULING_WORDS),
+            "hx_fouling_pct": _distance_to(text, match.start(), fouling_words),
             "cold_plate_blockage_pct": _distance_to(text, match.start(), BLOCKAGE_WORDS),
+            "tim_degradation_pct": _distance_to(text, match.start(), TIM_PATTERN),
         }
         key = min(distances, key=lambda name: distances[name])
         if distances[key] > NEARBY_CHARS:
@@ -90,6 +100,8 @@ def extract_counterfactual_args(message: str) -> dict:
         args["hx_fouling_pct"] = 40.0
     if "cold_plate_blockage_pct" not in args and any(word in text for word in ("clog", "block", "zatk", "zablok")):
         args["cold_plate_blockage_pct"] = 50.0
+    if "tim_degradation_pct" not in args and TIM_PATTERN.search(text):
+        args["tim_degradation_pct"] = 40.0
     return args
 
 
@@ -123,6 +135,8 @@ def _render_counterfactual(result: dict) -> str:
         faults.append(f"HX fouling +{spec['hx_fouling_pct']:.0f} % resistance")
     if spec["cold_plate_blockage_pct"]:
         faults.append(f"{spec['cold_plate_blockage_pct']:.0f} % of one tray's cold-plate channels blocked")
+    if spec["tim_degradation_pct"]:
+        faults.append(f"thermal interface aged (+{spec['tim_degradation_pct']:.0f} % die-to-plate resistance)")
     if spec["heatwave"]:
         faults.append("heatwave to 38 °C")
     title = ", ".join(faults) or "no faults"
@@ -187,10 +201,13 @@ def _render_counterfactual(result: dict) -> str:
     if spec["cold_plate_blockage_pct"]:
         lines.append("- Pull the affected tray at the next maintenance window: flush the cold plates, check the quick "
                      "disconnects and the CDU strainer. Plan cooling for the hot tray, not the rack average.")
+    if spec["tim_degradation_pct"]:
+        lines.append("- Junctions run hotter than the model expects at every load: trend the junction-to-supply rise "
+                     "per kW and plan a thermal-interface rework; until then the MPC must learn or bias the error.")
     if spec["heatwave"]:
         lines.append("- Run the TCS loop warmer during the heatwave so the dry cooler can reject heat without spray.")
     if not (spec["pump_efficiency_drop_pct"] or spec["hx_fouling_pct"] or spec["cold_plate_blockage_pct"]
-            or spec["heatwave"]):
+            or spec["tim_degradation_pct"] or spec["heatwave"]):
         lines.append("- None required; the scenario is within design limits.")
     return "\n".join(lines)
 

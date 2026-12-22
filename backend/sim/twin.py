@@ -10,7 +10,14 @@ from control.baseline import BaselineSupervisor
 from control.mpc import MpcSupervisor
 from physics.params import DEFAULT_PARAMS, TwinParams
 from sim.closed_loop import ClosedLoopPlant
-from sim.scenario import DEFAULT_AMBIENT_C, DEFAULT_BASE_LOAD_KW, DEFAULT_BLOCKAGE, DEFAULT_RH_PCT, Scenario
+from sim.scenario import (
+    DEFAULT_AMBIENT_C,
+    DEFAULT_BASE_LOAD_KW,
+    DEFAULT_BLOCKAGE,
+    DEFAULT_RH_PCT,
+    DEFAULT_TIM_DEGRADATION,
+    Scenario,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +110,8 @@ class TwinSession:
                 scenario.pump_health = 0.75 if value is None else value
             elif action == "cold_plate_blockage":
                 scenario.block_cold_plate(DEFAULT_BLOCKAGE if value is None else value)
+            elif action == "tim_aging":
+                scenario.tim_degradation = DEFAULT_TIM_DEGRADATION if value is None else min(max(value, 0.0), 2.0)
             elif action == "clear_faults":
                 scenario.clear_faults()
             elif action == "clear_all":

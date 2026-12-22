@@ -185,6 +185,7 @@ class ClosedLoopPlant:
             hx_fouling=scenario.hx_fouling,
             tray_flow_fractions=tray_shares,
             tray_blockage=np.asarray(blockage),
+            conduction_scale=1.0 + scenario.tim_degradation,
         )
         self.state = self.model.integrate(self.state, dt, self.inputs)
         self.t_s += dt

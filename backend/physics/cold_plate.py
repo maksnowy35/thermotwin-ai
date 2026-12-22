@@ -18,12 +18,16 @@ def rack_heat_capacity(rack: RackParams) -> float:
 
 
 def package_resistance(
-    rack_flow_lpm: ArrayLike, rack: RackParams, cold_plate_r_scale: ArrayLike = 1.0
+    rack_flow_lpm: ArrayLike,
+    rack: RackParams,
+    cold_plate_r_scale: ArrayLike = 1.0,
+    conduction_scale: ArrayLike = 1.0,
 ) -> FloatOrArray:
     """Junction-to-coolant resistance of one package, K/W.
 
     `cold_plate_r_scale` scales only the convective (cold-plate design) part; the die/TIM
-    conduction resistance is a property of the package, not of the cold plate.
+    conduction resistance is a property of the package, not of the cold plate. `conduction_scale`
+    models a thermal interface that has aged (pump-out, dry-out) since the model was built.
     """
     flow_ratio = np.maximum(np.asarray(rack_flow_lpm, dtype=float), 1e-6) / rack.flow_ref_lpm
     convective = (
@@ -31,7 +35,7 @@ def package_resistance(
         * rack.r_convection_ref_k_per_w
         * flow_ratio ** (-rack.convection_flow_exponent)
     )
-    return rack.r_conduction_k_per_w + convective
+    return np.asarray(conduction_scale) * rack.r_conduction_k_per_w + convective
 
 
 def rack_conductance(
@@ -46,6 +50,7 @@ def tray_conductance(
     rack: RackParams,
     blockage: ArrayLike = 0.0,
     cold_plate_r_scale: ArrayLike = 1.0,
+    conduction_scale: ArrayLike = 1.0,
 ) -> FloatOrArray:
     """Junction-to-coolant conductance of one tray, W/K.
 
@@ -57,7 +62,8 @@ def tray_conductance(
     r_scale = np.asarray(cold_plate_r_scale) / open_share ** (1.0 - rack.convection_flow_exponent)
     # package_resistance works with the rack-level flow ratio; a tray at q sees what a rack at n_trays*q would
     equivalent_rack_flow = np.asarray(tray_flow_lpm, dtype=float) * rack.n_trays
-    return (rack.n_packages / rack.n_trays) / package_resistance(equivalent_rack_flow, rack, r_scale)
+    resistance = package_resistance(equivalent_rack_flow, rack, r_scale, conduction_scale)
+    return (rack.n_packages / rack.n_trays) / resistance
 
 
 def cold_plate_effectiveness(conductance_w_per_k: ArrayLike, capacity_rate_w_per_k: ArrayLike) -> FloatOrArray:

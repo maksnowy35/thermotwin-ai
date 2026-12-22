@@ -20,6 +20,7 @@ DEFAULT_RH_PCT = 50.0
 # tray 12 of 18 (counted from the bottom): mid-rack, so the hot spot is clearly the blockage, not the manifold
 DEFAULT_BLOCKED_TRAY = 11
 DEFAULT_BLOCKAGE = 0.5
+DEFAULT_TIM_DEGRADATION = 0.4
 MANIFOLD_LAYOUTS = ("U", "Z")
 
 
@@ -84,6 +85,9 @@ class Scenario:
         # one tray's cold plates with part of their micro-channels blocked (debris, corrosion products)
         self.blocked_tray: int | None = None
         self.blockage = 0.0
+        # thermal interface material aged on every package (pump-out / dry-out): extra die-to-plate
+        # resistance that no model parameter or fault residual knows about
+        self.tim_degradation = 0.0
 
     # --- signals -------------------------------------------------------------------------
     def planned_it_power_w(self, times_s: ArrayLike) -> np.ndarray:
@@ -156,6 +160,7 @@ class Scenario:
         self.pump_health = 1.0
         self.blocked_tray = None
         self.blockage = 0.0
+        self.tim_degradation = 0.0
 
     def clear_all(self, now_s: float) -> None:
         self.end_burst(now_s)
@@ -182,6 +187,7 @@ class Scenario:
             "hx_fouling": round(self.hx_fouling, 3),
             "pump_health": round(self.pump_health, 3),
             "blocked_cold_plate": blocked,
+            "tim_degradation": round(self.tim_degradation, 3),
             "manifold": self.manifold_layout,
             "base_load_kw": round(self.base_load_w / 1e3, 1),
             "nominal_ambient_c": round(self.nominal_ambient_c, 1),

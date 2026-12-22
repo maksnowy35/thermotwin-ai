@@ -6,7 +6,7 @@ SESSION_ID_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
 
 Action = Literal[
     "burst", "end_burst", "heatwave", "end_heatwave", "fouling", "pump_degradation", "cold_plate_blockage",
-    "clear_faults", "clear_all",
+    "tim_aging", "clear_faults", "clear_all",
 ]
 
 
@@ -60,6 +60,7 @@ class CounterfactualRequest(BaseModel):
     pump_efficiency_drop_pct: float = Field(0.0, ge=0.0, le=60.0)
     hx_fouling_pct: float = Field(0.0, ge=0.0, le=150.0)
     cold_plate_blockage_pct: float = Field(0.0, ge=0.0, le=80.0)
+    tim_degradation_pct: float = Field(0.0, ge=0.0, le=150.0)
     ambient_c: float = Field(22.0, ge=-20.0, le=45.0)
     heatwave: bool = False
     duration_s: float = Field(600.0, ge=180.0, le=900.0)

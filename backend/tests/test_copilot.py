@@ -51,6 +51,17 @@ def test_slot_filling_cold_plate_blockage():
     assert polish == {"cold_plate_blockage_pct": 40.0}
 
 
+def test_slot_filling_thermal_interface_aging():
+    assert extract_counterfactual_args("What if the thermal paste ages by 60 % during a 150 kW burst?") == {
+        "tim_degradation_pct": 60.0, "burst_level_kw": 150.0}
+    assert extract_counterfactual_args("What if TIM resistance rises 50 %?") == {"tim_degradation_pct": 50.0}
+    polish = extract_counterfactual_args("co jeśli pasta termoprzewodząca się zestarzeje?")
+    assert polish == {"tim_degradation_pct": 40.0}
+    # "time" is not "TIM"
+    same_time = extract_counterfactual_args("pump efficiency drops by 30% at the same time")
+    assert same_time == {"pump_efficiency_drop_pct": 30.0}
+
+
 def test_slot_filling_polish():
     args = extract_counterfactual_args("co się stanie jeśli sprawność pompy spadnie o 30% przy 150 kW")
     assert args == {"pump_efficiency_drop_pct": 30.0, "burst_level_kw": 150.0}

@@ -191,6 +191,17 @@ class TestTrayResolution:
         assert throttle[11] < 0.99
         assert np.all(np.delete(throttle, 11) == 1.0)
 
+    def test_aged_thermal_interface_adds_its_conduction_drop(self, model):
+        clean = model.temperatures(run_to_steady_state(model, make_inputs()))
+        aged = model.temperatures(run_to_steady_state(model, replace(make_inputs(), conduction_scale=1.4)))
+        rack = DEFAULT_PARAMS.rack
+        extra_drop = 150e3 / rack.n_packages * 0.4 * rack.r_conduction_k_per_w  # P_package x ΔR
+        # the coolant side is unchanged, so the supply and return settle where they did
+        assert aged.return_c == pytest.approx(clean.return_c, abs=0.05)
+        # in series with the cold plate the extra resistance adds P ΔR; the ε-NTU closure only adds a
+        # second-order term (NTU ≈ 0.3 here)
+        assert aged.chip_max_c - clean.chip_max_c == pytest.approx(extra_drop, rel=0.03)
+
     def test_clean_u_rack_runs_warmest_at_the_top(self, model):
         shares = tray_flow_fractions(DEFAULT_PARAMS, 230.0, 38.0, "U")
         state = run_to_steady_state(model, replace(make_inputs(), tray_flow_fractions=shares))

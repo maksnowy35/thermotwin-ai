@@ -32,6 +32,8 @@ class CounterfactualSpec:
     hx_fouling_pct: float = 0.0
     # blocked share of the cold-plate micro-channels on one tray (tray 12 of 18)
     cold_plate_blockage_pct: float = 0.0
+    # aged thermal interface on every package: extra die-to-plate resistance, %
+    tim_degradation_pct: float = 0.0
     ambient_c: float = 22.0
     rh_pct: float = 50.0
     heatwave: bool = False
@@ -39,7 +41,9 @@ class CounterfactualSpec:
 
     @property
     def has_faults(self) -> bool:
-        return self.pump_efficiency_drop_pct > 0.0 or self.hx_fouling_pct > 0.0 or self.cold_plate_blockage_pct > 0.0
+        return any(value > 0.0 for value in (
+            self.pump_efficiency_drop_pct, self.hx_fouling_pct, self.cold_plate_blockage_pct, self.tim_degradation_pct
+        ))
 
 
 def _new_plant(controller: str, params: TwinParams) -> ClosedLoopPlant:
@@ -68,6 +72,7 @@ def _scenario(spec: CounterfactualSpec, with_faults: bool) -> Scenario:
         scenario.hx_fouling = spec.hx_fouling_pct / 100.0
         if spec.cold_plate_blockage_pct > 0.0:
             scenario.block_cold_plate(spec.cold_plate_blockage_pct / 100.0)
+        scenario.tim_degradation = spec.tim_degradation_pct / 100.0
     return scenario
 
 

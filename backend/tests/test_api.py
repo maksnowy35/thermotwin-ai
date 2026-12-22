@@ -75,8 +75,11 @@ def test_cold_plate_blockage_and_manifold_layout(client):
     plant = client.get(f"/api/twin/{session}/snapshot").json()["plants"]["mpc"]
     assert len(plant["tray_t_chip"]) == len(plant["tray_flow_lpm"]) == 18
     assert 1 <= plant["hottest_tray"] <= 18
+    aged = client.post(f"/api/twin/{session}/action", json={"action": "tim_aging"}).json()
+    assert aged["tim_degradation"] == pytest.approx(0.4)
     cleared = client.post(f"/api/twin/{session}/action", json={"action": "clear_faults"}).json()
     assert cleared["blocked_cold_plate"] is None
+    assert cleared["tim_degradation"] == 0.0
 
 
 def test_fault_injection_reaches_anomaly_log(client):

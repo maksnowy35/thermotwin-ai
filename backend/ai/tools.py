@@ -85,6 +85,7 @@ def run_counterfactual_tool(context: ToolContext, args: dict) -> dict:
         pump_efficiency_drop_pct=_clamp(args.get("pump_efficiency_drop_pct"), 0.0, 60.0, 0.0),
         hx_fouling_pct=_clamp(args.get("hx_fouling_pct"), 0.0, 150.0, 0.0),
         cold_plate_blockage_pct=_clamp(args.get("cold_plate_blockage_pct"), 0.0, 80.0, 0.0),
+        tim_degradation_pct=_clamp(args.get("tim_degradation_pct"), 0.0, 150.0, 0.0),
         ambient_c=_clamp(args.get("ambient_c"), -20.0, 45.0, ambient_c),
         rh_pct=rh_pct,
         heatwave=bool(args.get("heatwave", False)),
@@ -224,6 +225,9 @@ TOOLS = (
                 "cold_plate_blockage_pct": {"type": "number", "minimum": 0, "maximum": 80,
                                             "description": "Share of the cold-plate micro-channels blocked on one "
                                                            "tray (debris / corrosion), %."},
+                "tim_degradation_pct": {"type": "number", "minimum": 0, "maximum": 150,
+                                        "description": "Aged thermal interface (paste pump-out / dry-out) on every "
+                                                       "package: extra die-to-cold-plate resistance, %."},
                 "ambient_c": {"type": "number", "minimum": -20, "maximum": 45, "description": "Dry-bulb ambient, °C."},
                 "heatwave": {"type": "boolean", "description": "Ramp ambient to 38 °C / 35 % RH at the start."},
                 "duration_s": {"type": "number", "minimum": 180, "maximum": 900, "description": "Simulated seconds."},

@@ -56,6 +56,8 @@ class LoopInputs:
     tray_flow_fractions: np.ndarray | None = None
     # blocked share of the cold-plate micro-channels per tray; None means clean plates
     tray_blockage: np.ndarray | None = None
+    # die-to-cold-plate (TIM) resistance relative to the design value, on every package
+    conduction_scale: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -169,7 +171,9 @@ class LoopModel:
         tray_mass_flow = mass_flow * shares
         tray_capacity_rate = tray_mass_flow * cp_supply
         tray_flow_lpm = inputs.flow_m3_s * LPM_PER_M3_S * shares
-        conductance = tray_conductance(tray_flow_lpm, params.rack, blockage, inputs.cold_plate_r_scale)
+        conductance = tray_conductance(
+            tray_flow_lpm, params.rack, blockage, inputs.cold_plate_r_scale, inputs.conduction_scale
+        )
         tray_eps = np.asarray(cold_plate_effectiveness(conductance, tray_capacity_rate))
         tray_q = tray_eps * tray_capacity_rate * (chip - t_supply)
         q_cold_plate = float(tray_q.sum())
