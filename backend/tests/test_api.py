@@ -75,6 +75,9 @@ def test_cold_plate_blockage_and_manifold_layout(client):
     plant = client.get(f"/api/twin/{session}/snapshot").json()["plants"]["mpc"]
     assert len(plant["tray_t_chip"]) == len(plant["tray_flow_lpm"]) == 18
     assert 1 <= plant["hottest_tray"] <= 18
+    shadow = client.patch(f"/api/twin/{session}/settings", json={"mpc_learning": False}).json()
+    assert shadow["mpc_learning"] is False
+    assert client.get(f"/api/twin/{session}/snapshot").json()["mpc_learning"] is False
     aged = client.post(f"/api/twin/{session}/action", json={"action": "tim_aging"}).json()
     assert aged["tim_degradation"] == pytest.approx(0.4)
     cleared = client.post(f"/api/twin/{session}/action", json={"action": "clear_faults"}).json()

@@ -21,6 +21,7 @@ class SettingsRequest(BaseModel):
     rh_pct: float | None = Field(None, ge=5.0, le=99.0)
     speed: float | None = Field(None, ge=1.0, le=60.0)
     manifold: Literal["U", "Z"] | None = None
+    mpc_learning: bool | None = None
 
 
 def _check_range(values: list[float] | None, low: float, high: float, name: str) -> list[float] | None:

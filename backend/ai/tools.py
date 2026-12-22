@@ -131,6 +131,21 @@ def _diagnose_controller(telemetry: dict) -> list[dict]:
                       "strainer. Until then the MPC plans for the hot tray (hot-spot factor "
                       f"{telemetry['hotspot_ratio_est']:.2f}).",
         })
+    learning = (telemetry.get("plan") or {}).get("learning") or {}
+    if learning.get("rmse_physics_k", 0.0) > 1.5 and learning.get("samples", 0) >= 80:
+        correction = telemetry["plan"]["learned_correction_k"]
+        findings.append({
+            "fault": "model_mismatch",
+            "confidence": round(min(1.0, learning["rmse_physics_k"] / 5.0), 2),
+            "evidence": (f"The MPC's physics model misses the hottest junction by {learning['rmse_physics_k']:.1f} K RMS over "
+                         f"the last {min(learning['samples'], 400)} checks; its learned correction brings that to "
+                         f"{learning['rmse_hybrid_k']:.1f} K and currently adds {correction:+.1f} K. The error grows with "
+                         f"power (learned load weight {learning['weights']['load']:.1f} K), which points at the "
+                         "thermal path: aged thermal interface material or a cold-plate contact problem."),
+            "action": "Trend junction-to-supply rise per kW over weeks and schedule a thermal-interface rework; keep the "
+                      "learned correction on until then." if learning.get("applied") else
+                      "Turn the MPC's learned correction on, or raise its margin, until the thermal path is fixed.",
+        })
     supply_error = telemetry["t_supply"] - telemetry["t_supply_sp"]
     if telemetry["chiller_saturated"] or supply_error > 1.0:
         findings.append({
@@ -239,8 +254,8 @@ TOOLS = (
     ToolSpec(
         "diagnose_faults",
         "Residual-based fault diagnosis of the live twin (HX fouling from measured vs clean UA, pump wear from the "
-        "pump curve, per-tray hot spots, plant capacity, thermal margin, water use) with ranked hypotheses and "
-        "recommended actions.",
+        "pump curve, per-tray hot spots, model mismatch learned by the MPC, plant capacity, thermal margin, water "
+        "use) with ranked hypotheses and recommended actions.",
         {"type": "object", "properties": {}, "additionalProperties": False},
         diagnose_faults,
     ),

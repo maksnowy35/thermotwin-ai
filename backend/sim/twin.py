@@ -122,10 +122,13 @@ class TwinSession:
             return scenario.status(now)
 
     def update_settings(self, base_load_kw: float | None, ambient_c: float | None, rh_pct: float | None,
-                        speed: float | None, manifold: str | None = None) -> None:
+                        speed: float | None, manifold: str | None = None, mpc_learning: bool | None = None) -> None:
         with self.lock:
             if manifold is not None:
                 self.scenario.set_manifold_layout(manifold)
+            if mpc_learning is not None:
+                # off = shadow mode: the MPC keeps learning its error but does not use it
+                self._mpc_supervisor().apply_learned_correction = mpc_learning
             if base_load_kw is not None:
                 self.scenario.set_base_load(base_load_kw)
             if ambient_c is not None or rh_pct is not None:
@@ -136,6 +139,15 @@ class TwinSession:
                 )
             if speed is not None:
                 self.speed = speed
+
+    @property
+    def mpc_learning(self) -> bool:
+        return bool(self._mpc_supervisor().apply_learned_correction)
+
+    def _mpc_supervisor(self) -> MpcSupervisor:
+        supervisor = self.plants["mpc"].supervisor
+        assert isinstance(supervisor, MpcSupervisor)
+        return supervisor
 
     def summary(self) -> dict:
         with self.lock:
@@ -170,6 +182,7 @@ class TwinSession:
                 "dh_demand_kw": reference.telemetry(include_plan=False)["dh_demand_kw"],
             },
             "scenario": self.scenario.status(self.t_s),
+            "mpc_learning": self.mpc_learning,
             "plants": {name: plant.telemetry() for name, plant in self.plants.items()},
             "events": events,
         }

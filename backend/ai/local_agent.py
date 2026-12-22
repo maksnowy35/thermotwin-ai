@@ -160,6 +160,10 @@ def _render_counterfactual(result: dict) -> str:
     lines.append(row("Min margin to throttling", lambda r, n: f"{r['min_margin_k']:.1f} K"))
     if spec["cold_plate_blockage_pct"]:
         lines.append(row("Worst hot spot", lambda r, n: f"{r['peak_hotspot_k']:.1f} K above median (tray {r['hottest_tray']})"))
+    if spec["tim_degradation_pct"]:
+        lines.append(row("Model error, physics → learned", lambda r, n: (
+            f"{r['learning']['rmse_physics_k']:.1f} → {r['learning']['rmse_hybrid_k']:.1f} K"
+            + (" (applied)" if r["learning"]["trusted"] else " (still learning)")) if r.get("learning") else "no model"))
     lines.append(row("Throttling", lambda r, n: f"{r['throttle_s']:.0f} s" if r["throttle_s"] else "none"))
     lines.append(row("Avg cooling power", lambda r, n: f"{r['average_cooling_kw']:.2f} kW"
                      + _delta(r["average_cooling_kw"], n["average_cooling_kw"] if n else None, "kW", 2)))

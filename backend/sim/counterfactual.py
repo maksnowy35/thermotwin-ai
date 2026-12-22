@@ -116,7 +116,17 @@ def _run_one(controller: str, spec: CounterfactualSpec, with_faults: bool) -> di
         "pump_health_estimate": round(plant.fdd.pump_health_estimate, 3),
         "peak_hotspot_k": round(peak_hotspot_k, 2),
         "hottest_tray": int(np.argmax(plant.temperatures.chip_c)) + 1,
+        "learning": _learning_summary(plant),
         "series": series,
+    }
+
+
+def _learning_summary(plant: ClosedLoopPlant) -> dict | None:
+    if not isinstance(plant.supervisor, MpcSupervisor):
+        return None
+    plan = plant.supervisor.last_plan
+    return plant.supervisor.residual.status().to_dict() | {
+        "correction_k": round(plan.learned_correction_k, 2) if plan else 0.0,
     }
 
 

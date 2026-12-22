@@ -154,6 +154,18 @@ class TestHotSpots:
         assert checked.totals.cooling_kwh == pytest.approx(plain.totals.cooling_kwh, rel=0.03)
 
 
+class TestModelMismatch:
+    def test_learned_error_points_at_the_thermal_path(self, twin):
+        twin.apply_action("tim_aging")
+        advance(twin, 300)
+        plan = twin.snapshot()["plants"]["mpc"]["plan"]
+        assert plan["learning"]["applied"]
+        assert plan["learned_correction_k"] > 2.0
+        findings = diagnose_faults(ToolContext(twin), {})["diagnosis"]["mpc"]
+        mismatch = next(finding for finding in findings if finding["fault"] == "model_mismatch")
+        assert "thermal interface" in mismatch["evidence"]
+
+
 def run_mpc_through_blockage_and_burst(config: MpcConfig) -> RunningTotals:
     scenario = Scenario()
     plant = ClosedLoopPlant(DEFAULT_PARAMS, MpcSupervisor(DEFAULT_PARAMS, config))
