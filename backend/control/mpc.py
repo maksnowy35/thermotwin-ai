@@ -18,15 +18,21 @@ candidate is therefore also simulated through a nameplate burst announced two mi
 plan, with the scheduler's usual notice: it follows its own targets until the announcement, then
 switches to the coldest supply and highest flow, and must not throttle. That keeps the plant
 where an emergency response still works. Candidates that fail are only used when nothing passes.
+
+Hybrid physics + ML: a small learned model (control/residual.py) predicts the surrogate's own
+junction error from the plans already made and the temperatures that followed, and is added to the
+physics prediction once it has proven better than the physics alone.
 """
 
 import logging
 import time
+from collections import deque
 from dataclasses import dataclass, fields, replace
 
 import numpy as np
 
 from control.regulatory import Measurements, Setpoints
+from control.residual import FEATURE_NAMES, ResidualModel, residual_features
 from control.supervisor import SupervisorContext
 from control.surrogate import CoolingSurrogate, SurrogateInputs, SurrogateResult
 from physics.hydraulics import solve_operating_point
@@ -59,6 +65,8 @@ class MpcConfig:
     contingency_notice_s: float = 60.0
     contingency_ramp_s: float = 10.0
     contingency_margin_k: float = 1.0
+    # add the learned prediction error once it beats the physics; it is learned either way (shadow mode)
+    apply_learned_correction: bool = True
 
 
 @dataclass(frozen=True)
@@ -80,6 +88,9 @@ class MpcPlan:
     hotspot_ratio: float = 1.0
     # the chosen plan could also ride through an unannounced-until-next-solve nameplate burst
     contingency_ready: bool = True
+    # mean learned correction added along the chosen plan, and the learning status
+    learned_correction_k: float = 0.0
+    learning: dict | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -99,7 +110,20 @@ class MpcPlan:
             "chip_bias_k": round(self.chip_bias_k, 2),
             "hotspot_ratio": round(self.hotspot_ratio, 3),
             "contingency_ready": self.contingency_ready,
+            "learned_correction_k": round(self.learned_correction_k, 2),
+            "learning": self.learning,
         }
+
+
+@dataclass(frozen=True)
+class _PlanRecord:
+    """What a plan predicted with physics alone, kept until its horizon has passed."""
+
+    solved_at_s: float
+    horizon_s: np.ndarray
+    physics_c: np.ndarray
+    features: np.ndarray
+    planned_load_w: np.ndarray
 
 
 class MpcSupervisor:
@@ -118,8 +142,12 @@ class MpcSupervisor:
         # offset-free MPC: measured-minus-predicted junction temperature, added to future predictions
         self.chip_bias_k = 0.0
         self.hotspot_ratio = 1.0
+        self.residual = ResidualModel()
+        self.apply_learned_correction = self.config.apply_learned_correction
         self.last_plan: MpcPlan | None = None
         self._next_solve_s = 0.0
+        self._load_now_w = 0.0
+        self._records: deque[_PlanRecord] = deque(maxlen=int(self.config.horizon_s / self.config.period_s) + 2)
 
     def initial_setpoints(self) -> Setpoints:
         return self._setpoints()
@@ -138,6 +166,7 @@ class MpcSupervisor:
 
     def update(self, measured: Measurements, context: SupervisorContext) -> Setpoints:
         if context.t_s >= self._next_solve_s:
+            self._learn_from_past_plans(measured, context)
             self._update_bias(measured, context.t_s)
             plan = self._solve(measured, context, ramp_limited=True)
             self.target_supply_c, self.target_flow_lpm = plan.target_supply_c, plan.target_flow_lpm
@@ -183,6 +212,24 @@ class MpcSupervisor:
         error = measured.t_chip_c - raw_prediction
         self.chip_bias_k = float(np.clip(0.5 * self.chip_bias_k + 0.5 * error, -2.0, 5.0))
 
+    def _learn_from_past_plans(self, measured: Measurements, context: SupervisorContext) -> None:
+        """One sample per earlier plan whose horizon covers now: the error of its physics prediction."""
+        planned_now = float(np.asarray(context.load_forecast(np.array([context.t_s])))[0])
+        tolerance_w = 0.02 * self.params.rack.nameplate_power_w
+        rows, errors = [], []
+        for record in self._records:
+            elapsed = context.t_s - record.solved_at_s
+            if elapsed <= 0.0 or elapsed > record.horizon_s[-1] + 0.5 * self.config.step_s:
+                continue
+            k = int(np.argmin(np.abs(record.horizon_s - elapsed)))
+            # a plan made before the scheduler announced a load change was uninformed, not wrong
+            if abs(record.planned_load_w[k] - planned_now) > tolerance_w:
+                continue
+            rows.append(record.features[k])
+            errors.append(measured.t_chip_c - record.physics_c[k])
+        if rows:
+            self.residual.learn(np.array(rows), np.array(errors))
+
     def _adapt_plant_offset(self, measured: Measurements, dt_s: float) -> None:
         # supply-temperature reset: if the CDU valve is wide open and still short, the facility
         # water must come colder (fouled HX, high load); relax back once the valve has headroom
@@ -196,6 +243,7 @@ class MpcSupervisor:
         started = time.perf_counter()
         config = self.config
         self.hotspot_ratio = context.estimates.hotspot_ratio
+        self._load_now_w = measured.it_power_w
         n_steps = int(config.horizon_s / config.step_s)
         horizon = config.step_s * np.arange(1, n_steps + 1)
         load_w = np.asarray(context.load_forecast(context.t_s + horizon), dtype=float)
@@ -240,8 +288,11 @@ class MpcSupervisor:
         flow_all = np.concatenate([coarse_flow.ravel(), fine_flow.ravel()])
         best, result, scores = self._evaluate(inputs, supply_all, flow_all, ramps, max_flow_lpm)
 
-        t_chip_best = self._hottest_junction(result)[best] + self.chip_bias_k
+        physics_best = scores["physics"][best]
+        correction_best = scores["correction"][best]
+        t_chip_best = physics_best + correction_best + self.chip_bias_k
         min_margin = float(self.params.rack.t_throttle_c - t_chip_best.max())
+        self._records.append(_PlanRecord(context.t_s, horizon, physics_best, scores["features"][best], load_w))
         plan = MpcPlan(
             solved_at_s=context.t_s,
             target_supply_c=float(supply_all[best]),
@@ -259,6 +310,8 @@ class MpcSupervisor:
             solve_ms=(time.perf_counter() - started) * 1000.0,
             chip_bias_k=self.chip_bias_k,
             hotspot_ratio=self.hotspot_ratio,
+            learned_correction_k=float(correction_best.mean()),
+            learning=self.residual.status().to_dict() | {"applied": self._correction_active},
         )
         if not plan.feasible:
             logger.warning("MPC found no candidate keeping %.1f K margin; best margin %.2f K",
@@ -267,6 +320,23 @@ class MpcSupervisor:
 
     def _hottest_junction(self, result: SurrogateResult) -> np.ndarray:
         return result.t_supply_c + self.hotspot_ratio * (result.t_chip_c - result.t_supply_c)
+
+    @property
+    def _correction_active(self) -> bool:
+        return self.apply_learned_correction and self.residual.trusted
+
+    def _predict_junction(
+        self, result: SurrogateResult, load_w: np.ndarray, elapsed_s: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Physics prediction of the hottest junction, its features and the learned correction."""
+        physics = self._hottest_junction(result)
+        features = np.broadcast_to(
+            residual_features(elapsed_s, load_w, self._load_now_w, self.hotspot_ratio,
+                              self.params.rack.nameplate_power_w),
+            (*physics.shape, len(FEATURE_NAMES)),
+        )
+        correction = self.residual.predict(features) if self._correction_active else np.zeros_like(physics)
+        return physics, features, correction
 
     def _evaluate(
         self,
@@ -296,14 +366,18 @@ class MpcSupervisor:
                 ramps[0], ramps[1], max_flow_lpm,
             )
             result, contingency = _rows(both, slice(0, n_candidates)), _rows(both, slice(n_candidates, None))
+            physics_c, _, correction_c = self._predict_junction(contingency, contingency_load, elapsed)
             contingency_limit = self.params.rack.t_throttle_c - config.contingency_margin_k
-            ready = (self._hottest_junction(contingency) + self.chip_bias_k).max(axis=1) <= contingency_limit
+            unready_k = np.maximum((physics_c + correction_c + self.chip_bias_k).max(axis=1) - contingency_limit, 0.0)
         else:
             result = self.surrogate.simulate(inputs, supply_targets, flow_targets, ramps[0], ramps[1], max_flow_lpm)
-            ready = np.ones(n_candidates, dtype=bool)
+            unready_k = np.zeros(n_candidates)
+        ready = unready_k <= 0.0
 
         t_limit = self.params.rack.t_throttle_c - config.min_margin_k
-        t_chip = self._hottest_junction(result) + self.chip_bias_k
+        elapsed = config.step_s * np.arange(1, np.shape(inputs.load_w)[-1] + 1)
+        physics, features, correction = self._predict_junction(result, np.asarray(inputs.load_w), elapsed)
+        t_chip = physics + correction + self.chip_bias_k
         exceedance = np.maximum(t_chip - t_limit, 0.0) + np.maximum(result.t_return_c - config.max_return_c, 0.0)
         violation = exceedance.max(axis=1)
         margin = self.params.rack.t_throttle_c - t_chip
@@ -319,13 +393,17 @@ class MpcSupervisor:
         if np.any(feasible & ready):
             best = int(np.argmin(np.where(feasible & ready, objective, np.inf)))
         elif np.any(feasible):
-            # degraded plant: no plan is burst-ready any more, so at least hold the margin on the forecast
-            best = int(np.argmin(np.where(feasible, objective, np.inf)))
+            # degraded plant: no plan is burst-ready. Hold the margin on the forecast and get as close to
+            # ready as possible, so the plant moves back towards readiness instead of drifting away
+            best = int(np.argmin(np.where(feasible, unready_k + 1e-3 * objective, np.inf)))
         else:
             # nothing holds the margin: minimise the exceedance over the whole horizon (K s), not only its
             # peak, so the plan still moves towards recovery when the early peak cannot be avoided
             best = int(np.argmin(exceedance.sum(axis=1) * config.step_s + 1e-6 * objective))
-        return best, result, {"violation": violation, "objective": objective, "ready": ready}
+        return best, result, {
+            "violation": violation, "objective": objective, "ready": ready,
+            "physics": physics, "features": features, "correction": correction,
+        }
 
 
 def _rows(result: SurrogateResult, rows: slice) -> SurrogateResult:
