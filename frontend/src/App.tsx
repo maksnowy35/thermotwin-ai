@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import { CopilotDrawer } from "./components/CopilotDrawer";
 import { EventLog } from "./components/EventLog";
 import { KpiBoard } from "./components/KpiBoard";
+import { LearningCard } from "./components/LearningCard";
 import { ParetoExplorer } from "./components/ParetoExplorer";
 import { PidDiagram } from "./components/PidDiagram";
 import { ScenarioPanel } from "./components/ScenarioPanel";
@@ -125,13 +126,15 @@ export default function App() {
         </div>
         <div className="order-1 flex min-w-0 flex-col gap-4 lg:order-2">
           <ProcessView frame={frame} />
-          <div className="2xl:hidden">
+          <div className="flex flex-col gap-4 2xl:hidden">
             <KpiBoard frame={frame} />
+            <LearningCard frame={frame} twin={twin} />
           </div>
           <TelemetryCharts history={twin.history} plan={frame.plants.mpc.plan} />
         </div>
-        <div className="order-3 hidden 2xl:block">
+        <div className="order-3 hidden flex-col gap-4 2xl:flex">
           <KpiBoard frame={frame} />
+          <LearningCard frame={frame} twin={twin} />
         </div>
       </div>
     );

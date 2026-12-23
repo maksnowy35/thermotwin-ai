@@ -19,6 +19,17 @@ export interface MpcPlan {
   chip_bias_k: number;
   hotspot_ratio: number;
   contingency_ready: boolean;
+  learned_correction_k: number;
+  learning: LearningStatus | null;
+}
+
+export interface LearningStatus {
+  samples: number;
+  trusted: boolean;
+  applied: boolean;
+  rmse_physics_k: number;
+  rmse_hybrid_k: number;
+  weights: Record<string, number>;
 }
 
 export interface RunTotals {
@@ -120,6 +131,7 @@ export interface ScenarioStatus {
   hx_fouling: number;
   pump_health: number;
   blocked_cold_plate: { tray: number; blocked_pct: number } | null;
+  tim_degradation: number;
   manifold: ManifoldLayout;
   base_load_kw: number;
   nominal_ambient_c: number;
@@ -146,6 +158,7 @@ export interface Frame {
   effective_speed?: number;
   env: Environment;
   scenario: ScenarioStatus;
+  mpc_learning: boolean;
   plants: Record<ControllerId, Telemetry>;
   events: AnomalyEvent[];
 }
@@ -177,6 +190,7 @@ export type ScenarioAction =
   | "fouling"
   | "pump_degradation"
   | "cold_plate_blockage"
+  | "tim_aging"
   | "clear_faults"
   | "clear_all";
 
@@ -186,6 +200,7 @@ export interface SettingsPatch {
   rh_pct?: number;
   speed?: number;
   manifold?: ManifoldLayout;
+  mpc_learning?: boolean;
 }
 
 export interface SweepPoint {

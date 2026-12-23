@@ -1,4 +1,4 @@
-import { DropletOff, Eraser, Filter, Gauge, RotateCcw, Sun, Zap } from "lucide-react";
+import { Cpu, DropletOff, Eraser, Filter, Gauge, RotateCcw, Sun, Zap } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import type { TwinApi } from "../hooks/useTwin";
@@ -115,6 +115,7 @@ export function ScenarioPanel({ frame, twin }: ScenarioPanelProps) {
   const fouled = scenario.hx_fouling > 0;
   const pumpWorn = scenario.pump_health < 1;
   const blocked = scenario.blocked_cold_plate;
+  const aged = scenario.tim_degradation > 0;
 
   const act = (action: ScenarioAction, value?: number) => void twin.applyAction(action, value);
   const settle = (patch: SettingsPatch) => void twin.updateSettings(patch);
@@ -166,6 +167,15 @@ export function ScenarioPanel({ frame, twin }: ScenarioPanelProps) {
             : "Half the micro-channels on tray 12"}
           active={blocked !== null}
           onToggle={() => act("cold_plate_blockage", blocked ? 0 : 0.5)}
+        />
+        <EventButton
+          icon={<Cpu size={18} />}
+          title="Aged thermal paste"
+          detail={aged
+            ? `+${fixed(scenario.tim_degradation * 100, 0)} % die-to-plate resistance on every GPU`
+            : "+40 % die-to-plate resistance, unknown to the model"}
+          active={aged}
+          onToggle={() => act("tim_aging", aged ? 0 : 0.4)}
         />
         <button
           type="button"
