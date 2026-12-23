@@ -1,6 +1,6 @@
 {
   "name": "thermotwin-frontend",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "ThermoTwin AI mission-control UI (React + TypeScript + Vite + Tailwind + ECharts)",
   "scripts": {
     "dev": "vite",

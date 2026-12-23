@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+
+Hybrid physics + ML in the MPC.
+
+- MPC learns its own junction prediction error: ridge regression with forgetting on
+  decision-independent, power-proportional features, trained on earlier plans versus what followed.
+  Scored before learning (prequential), applied only when the physics is materially wrong and the
+  model clearly beats it, with hysteresis; otherwise shadow mode.
+- New fault: aged thermal paste (extra die-to-plate resistance on every package), unknown to the model.
+- When no plan is burst-ready, the MPC picks the most nearly ready one instead of the cheapest.
+- Copilot: model-mismatch diagnosis from the learned error; aged-paste counterfactuals.
+- UI: model-learning card (physics vs learned error, correction, shadow-mode switch).
+- Benchmark: aged thermal paste + burst scenario.
+
 ## 0.2.0
 
 Rack flow distribution.

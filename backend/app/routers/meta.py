@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request
 from physics.params import DEFAULT_PARAMS
 
 router = APIRouter(prefix="/api", tags=["meta"])
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 @router.get("/health")

@@ -5,10 +5,10 @@ coolant distribution unit (VFD pump, plate heat exchanger, control valve) and a 
 that sells waste heat to a district-heating network before it spends electricity on fans or a
 trim chiller. Two control strategies run side by side on the same disturbances: a legacy
 rule-based PID baseline and a model predictive controller that looks four minutes ahead at the
-job scheduler's planned load. The rack is resolved into its 18 compute trays, fed in parallel
+job scheduler's planned load and learns where its own physics model is wrong. The rack is resolved into its 18 compute trays, fed in parallel
 by real manifolds, so flow maldistribution and hot spots are part of the physics. You can inject
-a training burst, a heatwave, heat-exchanger fouling, pump cavitation or a blocked cold plate and
-watch both plants respond, then ask an engineering copilot what-if questions that it answers by
+a training burst, a heatwave, heat-exchanger fouling, pump cavitation, a blocked cold plate or
+aged thermal paste and watch both plants respond, then ask an engineering copilot what-if questions that it answers by
 running real closed-loop simulations.
 
 ![Live twin: P&ID with the per-tray rack heat map, baseline vs MPC KPIs, synchronized telemetry](docs/screenshots/live-twin.png)
@@ -24,20 +24,20 @@ pump wear injected together at minute 20):
 
 | Metric (30 min scenario) | Baseline PID | AI MPC |
 |---|---|---|
-| Cooling energy | 4.979 kWh | 1.224 kWh |
+| Cooling energy | 4.979 kWh | 1.225 kWh |
 | Average pPUE | 1.0846 | 1.0208 |
-| Pump / fan / chiller energy | 1.915 / 2.114 / 0.951 kWh | 0.972 / 0.252 / 0.000 kWh |
+| Pump / fan / chiller energy | 1.915 / 2.114 / 0.951 kWh | 0.973 / 0.252 / 0.000 kWh |
 | Heat sold to district heating | 19.9 kWh | 25.9 kWh |
-| Spray water | 117.4 L | 2.4 L |
+| Spray water | 117.4 L | 2.6 L |
 | Net energy cost (incl. IT power) | $9.17 | $8.11 |
-| Peak junction temperature (hottest tray) | 68.1 °C | 80.5 °C |
-| Minimum margin to throttling | 16.9 K | 4.5 K |
+| Peak junction temperature (hottest tray) | 68.1 °C | 80.4 °C |
+| Minimum margin to throttling | 16.9 K | 4.6 K |
 | Time throttled | 0 s | 0 s |
 
 The MPC used **75 % less cooling energy**, sold 30 % more heat and almost no spray water, by
 running the loop warmer and slower. The cost is thermal margin: it is designed to keep 5 K,
 and when fouling and pump wear were injected at the same moment during the heatwave the margin
-dipped to 4.5 K for about a minute before the fault detector's estimates re-tuned the model. No
+dipped to 4.6 K for about a minute before the fault detector's estimates re-tuned the model. No
 GPU throttled. The relative saving is large because the baseline is deliberately conservative
 and the boundary is one rack; facility-level studies report 20–30 %.
 
@@ -48,18 +48,38 @@ Half of tray 12's cold-plate micro-channels blocked at minute 1, a 150 kW burst 
 
 | Blocked cold plate + burst | Baseline PID | AI MPC | MPC without contingency check |
 |---|---|---|---|
-| Cooling energy | 0.885 kWh | 0.840 kWh | 0.890 kWh |
-| Peak junction (tray 12) | 77.3 °C | 82.2 °C | 85.1 °C |
-| Minimum margin to throttling | 7.7 K | 2.8 K | −0.1 K |
-| Time throttled | 0 s | 0 s | 6 s |
+| Cooling energy | 0.885 kWh | 0.656 kWh | 0.984 kWh |
+| Peak junction (tray 12) | 77.3 °C | 80.4 °C | 83.3 °C |
+| Minimum margin to throttling | 7.7 K | 4.6 K | 1.7 K |
+| Time throttled | 0 s | 0 s | 0 s |
 
 The blocked tray gets about 60 % of the mean tray flow and runs 6–14 K above the rack median,
 depending on load and controller; a rack-lumped model would only see the mean. Both controllers
 raise a hot-spot alarm naming the tray within 15–25 s. The MPC then plans for the hottest tray,
 and its contingency check (every plan must survive a nameplate burst announced mid-plan) keeps
-it out of throttling. Without the check it had settled at a cheap operating point it could not
-leave in time: tray 12 throttled for 6 s, and catching up cost chiller power, so it used more
-energy too. On a degraded rack the MPC's advantage over the baseline shrinks to 5 %.
+it ready for the burst. Without the check it had settled at a cheap operating point it could not
+leave in time: the margin fell to 1.7 K, and catching up cost chiller power, so it used 50 % more
+energy as well. With the check the MPC still needs 26 % less cooling energy than the baseline.
+
+### Learning the model's error
+
+Thermal paste aged by 40 % on every package at minute 1 (pump-out / dry-out: extra die-to-plate
+resistance that no model parameter or fault residual knows about), a 150 kW burst at minute 6:
+
+| Aged thermal paste + burst | Baseline PID | AI MPC | MPC, correction in shadow mode |
+|---|---|---|---|
+| Cooling energy | 1.043 kWh | 0.462 kWh | 0.468 kWh |
+| Peak junction (hottest tray) | 73.6 °C | 80.4 °C | 82.7 °C |
+| Minimum margin to throttling | 11.4 K | 4.6 K | 2.3 K |
+| Junction prediction error (RMS over the plan) | | 6.9 K physics, 1.0 K with correction | |
+
+The physics model under-predicts every junction by P·ΔR, about 4 K at base load and 7.5 K at
+nameplate. The offset-free bias catches the part it can see at base load, but the error grows
+with power, so the burst eats the margin it thought it had. The learned correction picks up that
+the error scales with load and holds the 5 K design margin to within 0.4 K, at slightly lower
+cooling energy.
+
+![MPC model learning: prediction error with and without the learned correction](docs/screenshots/learning.png)
 
 ![Rack heat map with a blocked cold plate: tray 12 starved of flow and outlined as the hot spot](docs/screenshots/hot-spot.png)
 
@@ -75,7 +95,7 @@ energy too. On a degraded rack the MPC's advantage over the baseline shrinks to 
 | CDU heat exchanger | Counterflow ε-NTU, UA scaled with flow and properties (`Nu ∝ Re^0.7 Pr^0.4`), fouling resistance |
 | Plant | District-heating recovery HX → dry cooler with adiabatic pads (wet-bulb via Stull 2011) → air-cooled trim chiller with Carnot-adjusted COP |
 | KPIs | pPUE, WUE, margin to throttling, net energy cost ($/h), CO₂ |
-| Control | Shared PI regulatory layer; baseline rules vs MPC (vectorised physics surrogate, ramp limits, scheduler look-ahead, offset-free bias, adaptive plant approach, hottest-tray scaling, burst contingency check) |
+| Control | Shared PI regulatory layer; baseline rules vs MPC (vectorised physics surrogate, ramp limits, scheduler look-ahead, offset-free bias, adaptive plant approach, hottest-tray scaling, burst contingency check, learned prediction-error model) |
 | Fault detection | Residuals: measured vs clean-model UA (fouling), inverted pump curve (impeller health), per-tray junction spread (hot spots); hysteresis alarms stored in SQLite |
 | Design sweep | Flow × cold-plate resistance × supply temperature, all stacked into one vectorised RK45 call; Pareto front + knee |
 | Copilot | Tool calling over plain HTTP (OpenAI-compatible incl. Ollama / LM Studio, Anthropic) with an offline deterministic engine as default |
@@ -118,7 +138,7 @@ its offline engine, which parses the question, calls the same tools and renders 
 **Tests and checks**
 
 ```bash
-make test        # 103 pytest tests: physics, manifolds, control, API, copilot
+make test        # 112 pytest tests: physics, manifolds, control, learning, API, copilot
 make lint        # ruff + mypy + tsc
 make benchmark   # the results table above
 ```
@@ -167,12 +187,12 @@ flowchart LR
 ```
 backend/
   physics/     properties, psychrometrics, hydraulics, manifold, heat_exchanger, cold_plate, plant, loop_model (RK45), kpis
-  control/     pid, regulatory (shared PI layer), baseline, mpc, surrogate (vectorised model for the MPC)
+  control/     pid, regulatory (shared PI layer), baseline, mpc, surrogate (vectorised model for the MPC), residual (learned error)
   sim/         scenario, closed_loop, fdd, twin, counterfactual, pareto
   ai/          tools, local_agent (offline), providers (HTTP tool loops), copilot
   db/          SQLAlchemy 2 async models and repository
   app/         FastAPI factory, routers, settings, session manager
-  tests/       test_physics, test_manifold, test_control, test_api, test_copilot
+  tests/       test_physics, test_manifold, test_control, test_learning, test_api, test_copilot
   scripts/     benchmark.py
 frontend/src/  components (PidDiagram, KpiBoard, TelemetryCharts, ParetoExplorer, CopilotDrawer, ...), hooks, lib
 docs/          PHYSICS.md (full formulation), DEPLOY.md, DEVELOPMENT.md, screenshots
@@ -221,8 +241,22 @@ junction rise over supply is scaled by the hottest-to-mean ratio the fault detec
 across the trays. Ramp-limited actuators also need a reserve: every candidate is run through a
 second scenario in which a nameplate burst is announced two minutes into its plan, after which it
 switches to the coldest supply and highest flow it can reach. Candidates that would throttle are
-only used when nothing else holds the margin. On the healthy-rack benchmark this moved cooling
-energy by 0.5 %; with a blocked cold plate it is what prevents throttling (table above).
+only used when nothing else holds the margin, and then the most nearly ready one is chosen. On the
+healthy-rack benchmark this moved cooling energy by 0.5 %; with a blocked cold plate it is what
+keeps the margin (table above).
+
+**Hybrid physics + ML.** The MPC also learns its own prediction error. Each earlier plan is
+compared with the junction temperature that followed (skipping plans the scheduler has since
+made obsolete), and a ridge regression with exponential forgetting fits the error to four
+features: planned power, planned power × horizon shape, the power step ahead and power × hot-spot
+excess. None of them depends on the candidate supply temperature or flow, so the correction moves
+all candidates' predictions alike and the physics alone decides how a decision changes the
+outcome; an error model that saw the decisions would be queried far from its data by the
+optimiser. There is no constant term: constant offsets are the bias's job, and a
+power-proportional prior extrapolates to loads the model has not seen on the safe side. Every
+sample is scored before it is learned from, so the error shown in the UI is out-of-sample, and the
+correction is applied only while the physics is off by more than 0.75 K RMS and the model beats it
+by 30 % (with hysteresis). Otherwise, or when switched off, it runs in shadow mode.
 
 "AI" here means model-based optimisation, not a neural network: the decision logic is fully
 explainable and every plan is shown on screen (the dashed forecast on the junction chart).
@@ -247,7 +281,7 @@ English and Polish questions such as *"What happens if pump efficiency drops by 
 
 ## Verification
 
-`backend/tests` (103 tests, about 45 s):
+`backend/tests` (112 tests, about 55 s):
 
 | Check | Result |
 |---|---|
@@ -261,6 +295,7 @@ English and Polish questions such as *"What happens if pump efficiency drops by 
 | Control | baseline holds 32.0 °C / 3.00 bar; MPC ramp limits respected; look-ahead before a burst; no throttling |
 | Fault detection | fouling estimate 0.40 ± 0.05, pump health 0.75 ± 0.03, blocked tray named, no false alarms when healthy |
 | Hot spots | MPC keeps a half-blocked tray out of throttling through a burst; the contingency check buys > 1.5 K of margin |
+| Learning | recovers a power-proportional error from noisy samples; stays in shadow mode with few samples or no structure; after paste aging the learned error is < 30 % of the physics error and buys > 1.5 K of margin without extra energy |
 | API / copilot | SSE stream, validation, persistence; OpenAI and Anthropic tool loops against mocked endpoints |
 
 CI (`.github/workflows/ci.yml`) runs ruff, mypy, pytest, the frontend type-check/build and a
@@ -272,6 +307,11 @@ Docker build.
   flow, so one node per tray loses nothing; the 18 trays are what the manifolds share flow
   between. The pump still works against the lumped system curve and the network only decides
   the split, so a blocked tray's extra ~3.5 % of rack pressure drop is ignored.
+* **Learned correction on top of physics, not instead of it.** A black-box surrogate would need
+  far more data than one session produces and could not be trusted outside it. Keeping the
+  physics for the decisions and learning only a decision-independent, power-proportional error
+  term needs a few hundred samples, extrapolates conservatively and stays explainable (four
+  weights in K).
 * **Hot-spot scaling instead of a tray-resolved surrogate.** The MPC's surrogate stays lumped
   (115 candidates × 48 steps in ~15 ms); scaling its junction rise by the measured
   hottest-to-mean ratio, with the offset-free bias on top, tracks the hottest tray to about

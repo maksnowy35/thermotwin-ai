@@ -97,6 +97,11 @@ open channels keep $(1-b)$ of the wetted area but carry the whole tray flow fast
 $h \propto v^{0.5}$ the convective conductance at equal tray flow scales as $(1-b)^{0.5}$, and the
 tray also gets less flow (section 4a).
 
+**Aged thermal interface** (fault): $R_{cond} \to (1 + d)\,R_{cond}$ on every package, with $d = 0.4$
+for paste pump-out or dry-out. In series with the cold plate it raises every junction by
+$\approx \dot Q_{package}\,d\,R_{cond}$ (7.5 K at nameplate); the ε-NTU closure only adds a second-order
+term. The MPC's surrogate keeps the design value, which is what its learned correction has to find.
+
 ## 4. Hydraulics and pumping power
 
 TCS system pressure drop, evaluated with temperature-dependent ρ and μ:

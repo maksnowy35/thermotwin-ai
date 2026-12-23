@@ -1,6 +1,6 @@
 [project]
 name = "thermotwin-backend"
-version = "0.2.0"
+version = "0.3.0"
 description = "ThermoTwin AI — data-center liquid-cooling and heat-recovery digital twin (physics, control, API)"
 requires-python = ">=3.12"
 dependencies = [
