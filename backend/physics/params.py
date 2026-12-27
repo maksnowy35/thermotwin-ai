@@ -112,6 +112,16 @@ class DistrictHeatingParams:
     base_demand_fraction: float = 0.35
     balance_temperature_c: float = 15.0
     design_temperature_c: float = -10.0
+    # booster heat pump for a conventional (3rd generation) network, which the recovered heat is too
+    # cold to feed directly: the evaporator cools the facility water, the condenser heats the
+    # network's supply line
+    booster_supply_temperature_c: float = 70.0
+    booster_capacity_w: float = 200e3
+    booster_second_law_efficiency: float = 0.5
+    booster_evaporator_approach_k: float = 3.0
+    booster_condenser_approach_k: float = 3.0
+    booster_cop_min: float = 1.5
+    booster_cop_max: float = 7.0
 
 
 @dataclass(frozen=True)
@@ -138,6 +148,8 @@ class ChillerParams:
 class EconomicParams:
     electricity_price_per_kwh: float = 0.15
     heat_price_per_kwh: float = 0.035
+    # 70 °C heat delivered into a city network is worth more than 30-40 °C heat for a low-temperature one
+    high_grade_heat_price_per_kwh: float = 0.065
     water_price_per_m3: float = 2.5
     grid_co2_kg_per_kwh: float = 0.35
     displaced_heat_co2_kg_per_kwh: float = 0.20

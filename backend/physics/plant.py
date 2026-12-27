@@ -3,6 +3,11 @@
 The plant regulates its outlet (facility supply) to a setpoint. Sinks are dispatched in order of
 value: sold heat first, then free cooling, then compressor cooling for whatever is left.
 Vectorised so the MPC surrogate and the Pareto sweep can evaluate many operating points at once.
+
+District heating runs in one of two modes. "direct": a heat exchanger warms the return line of a
+low-temperature network. "booster": a heat pump takes heat out of the facility water and delivers
+it at 70 °C into a conventional network; the heat sold is the heat recovered plus the compressor
+work, Q_delivered = Q_source + W.
 """
 
 from dataclasses import dataclass
@@ -20,6 +25,7 @@ from physics.properties import (
 )
 
 KELVIN_OFFSET = 273.15
+DH_MODES = ("direct", "booster")
 
 
 @dataclass(frozen=True)
@@ -35,9 +41,14 @@ class PlantOutput:
     adiabatic_active: FloatOrArray
     chiller_saturated: FloatOrArray
     district_heating_demand_w: FloatOrArray
+    # heat sold to the network; equals district_heating_w in direct mode, adds the compressor work in booster
+    heat_delivered_w: FloatOrArray
+    heat_pump_power_w: FloatOrArray
+    heat_pump_cop: FloatOrArray
 
     @property
     def rejected_w(self) -> FloatOrArray:
+        """Heat taken out of the facility water (district_heating_w is the source side in booster mode)."""
         return self.district_heating_w + self.dry_cooler_w + self.chiller_w
 
 
@@ -47,6 +58,30 @@ def district_heating_demand(t_dry_bulb_c: ArrayLike, dh: DistrictHeatingParams) 
         dh.balance_temperature_c - dh.design_temperature_c
     )
     return dh.peak_demand_w * np.minimum(np.maximum(heating_share, dh.base_demand_fraction), 1.0)
+
+
+def booster_demand(t_dry_bulb_c: ArrayLike, dh: DistrictHeatingParams) -> FloatOrArray:
+    """High-grade heat the city network takes from the booster: same degree-day shape, up to its capacity."""
+    return district_heating_demand(t_dry_bulb_c, dh) / dh.peak_demand_w * dh.booster_capacity_w
+
+
+def _booster(
+    t_return: np.ndarray, needed_total: np.ndarray, demand_out: FloatOrArray, cw: float, dh: DistrictHeatingParams
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Source heat, delivered heat, compressor power and COP of the booster heat pump."""
+    t_cond_k = dh.booster_supply_temperature_c + dh.booster_condenser_approach_k + KELVIN_OFFSET
+    q_source = np.zeros_like(t_return)
+    cop = np.full_like(t_return, dh.booster_cop_min)
+    # the evaporating temperature follows the facility water leaving the evaporator, which depends on
+    # the duty; the coupling is weak, so a few fixed-point passes converge to well under 0.01 K
+    for _ in range(4):
+        t_evap_k = t_return - q_source / cw - dh.booster_evaporator_approach_k + KELVIN_OFFSET
+        lift_k = np.maximum(t_cond_k - t_evap_k, 1.0)
+        cop = np.minimum(np.maximum(dh.booster_second_law_efficiency * t_cond_k / lift_k, dh.booster_cop_min),
+                         dh.booster_cop_max)
+        q_source = np.minimum(demand_out * (1.0 - 1.0 / cop), needed_total)
+    q_delivered = q_source * cop / (cop - 1.0)
+    return q_source, q_delivered, q_delivered / cop, cop
 
 
 def facility_pump_power(facility: FacilityParams) -> tuple[float, float]:
@@ -63,7 +98,10 @@ def facility_plant(
     t_wet_bulb_c: ArrayLike,
     water_flow_kg_s: float,
     params: TwinParams,
+    dh_mode: str = "direct",
 ) -> PlantOutput:
+    if dh_mode not in DH_MODES:
+        raise ValueError(f"unknown district-heating mode {dh_mode!r}; expected one of {DH_MODES}")
     dh, cooler, chiller = params.district_heating, params.dry_cooler, params.chiller
     cw = water_flow_kg_s * WATER.specific_heat_j_per_kg_k
     t_return = np.asarray(t_return_c, dtype=float)
@@ -73,11 +111,16 @@ def facility_plant(
 
     # 1) district heating: never cool below the setpoint, never exceed what the network takes
     needed_total = np.maximum(cw * (t_return - setpoint), 0.0)
-    demand = district_heating_demand(t_db, dh)
-    dh_available, _ = counterflow_duty(
-        dh.ua_w_per_k, cw, dh.water_flow_kg_s * WATER.specific_heat_j_per_kg_k, t_return, dh.return_temperature_c
-    )
-    q_dh = np.maximum(np.minimum(np.minimum(dh_available, demand), needed_total), 0.0)
+    if dh_mode == "booster":
+        demand = booster_demand(t_db, dh)
+        q_dh, q_delivered, heat_pump_power, heat_pump_cop = _booster(t_return, needed_total, demand, cw, dh)
+    else:
+        demand = district_heating_demand(t_db, dh)
+        dh_available, _ = counterflow_duty(
+            dh.ua_w_per_k, cw, dh.water_flow_kg_s * WATER.specific_heat_j_per_kg_k, t_return, dh.return_temperature_c
+        )
+        q_dh = np.maximum(np.minimum(np.minimum(dh_available, demand), needed_total), 0.0)
+        q_delivered, heat_pump_power, heat_pump_cop = q_dh, np.zeros_like(q_dh), np.zeros_like(q_dh)
     t_after_dh = t_return - q_dh / cw
 
     # 2) dry cooler; spray pads only when dry mode is short of duty on a warm day
@@ -120,4 +163,7 @@ def facility_plant(
         adiabatic_active=adiabatic,
         chiller_saturated=needed_after_dry > chiller.capacity_w + 1.0,
         district_heating_demand_w=demand,
+        heat_delivered_w=q_delivered,
+        heat_pump_power_w=heat_pump_power,
+        heat_pump_cop=heat_pump_cop,
     )

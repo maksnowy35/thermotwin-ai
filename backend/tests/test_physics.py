@@ -16,6 +16,7 @@ from physics.hydraulics import (
     speed_for_flow,
     tcs_pressure_drop,
 )
+from physics.kpis import CoolingPower, compute_kpis
 from physics.loop_model import LoopInputs, LoopModel
 from physics.manifold import tray_flow_fractions
 from physics.params import DEFAULT_PARAMS, LPM_PER_M3_S
@@ -364,6 +365,55 @@ class TestPlant:
         cool = facility_plant(36.0, 28.0, -5.0, -6.0, 4.5, DEFAULT_PARAMS)
         warm = facility_plant(44.0, 36.0, -5.0, -6.0, 4.5, DEFAULT_PARAMS)
         assert float(warm.district_heating_w) > float(cool.district_heating_w)
+
+
+class TestBoosterHeatPump:
+    def test_delivered_heat_is_source_heat_plus_compressor_work(self):
+        t_return = np.linspace(32.0, 50.0, 10)
+        out = facility_plant(t_return, 30.0, -5.0, -6.0, 4.5, DEFAULT_PARAMS, dh_mode="booster")
+        assert np.all(out.heat_pump_power_w > 0.0)
+        assert np.allclose(out.heat_delivered_w, out.district_heating_w + out.heat_pump_power_w, rtol=1e-12)
+        # the facility-water side still closes on the source heat
+        cw = 4.5 * WATER.specific_heat_j_per_kg_k
+        assert np.allclose(out.rejected_w, cw * (t_return - out.t_outlet_c), rtol=1e-9)
+
+    def test_cop_stays_below_carnot_and_rises_with_source_temperature(self):
+        dh = DEFAULT_PARAMS.district_heating
+        t_return = np.linspace(32.0, 50.0, 10)
+        out = facility_plant(t_return, 30.0, -5.0, -6.0, 4.5, DEFAULT_PARAMS, dh_mode="booster")
+        cw = 4.5 * WATER.specific_heat_j_per_kg_k
+        t_evap_k = t_return - out.district_heating_w / cw - dh.booster_evaporator_approach_k + 273.15
+        t_cond_k = dh.booster_supply_temperature_c + dh.booster_condenser_approach_k + 273.15
+        assert np.all(out.heat_pump_cop < t_cond_k / (t_cond_k - t_evap_k))
+        # while the pump can cool the water all the way to the setpoint, the evaporator sits at the
+        # setpoint and the COP is flat; once the network's demand is the limit, warmer water helps
+        assert np.all(np.diff(out.heat_pump_cop) >= -1e-12)
+        assert out.heat_pump_cop[-1] > out.heat_pump_cop[0] + 1.0
+
+    def test_never_cools_below_the_setpoint(self):
+        t_return = np.linspace(20.0, 60.0, 41)
+        out = facility_plant(t_return, 30.0, -5.0, -6.0, 4.5, DEFAULT_PARAMS, dh_mode="booster")
+        assert np.all(out.t_outlet_c >= np.minimum(t_return, 30.0) - 1e-9)
+        assert np.all(out.heat_pump_power_w[t_return <= 30.0] == 0.0)
+
+    def test_booster_sells_more_heat_than_the_direct_exchanger_in_winter(self):
+        direct = facility_plant(40.0, 30.0, -5.0, -6.0, 4.5, DEFAULT_PARAMS)
+        booster = facility_plant(40.0, 30.0, -5.0, -6.0, 4.5, DEFAULT_PARAMS, dh_mode="booster")
+        assert float(booster.heat_delivered_w) > float(direct.heat_delivered_w)
+        assert float(direct.heat_pump_power_w) == 0.0
+
+    def test_unknown_mode_is_rejected(self):
+        with pytest.raises(ValueError, match="district-heating mode"):
+            facility_plant(40.0, 30.0, -5.0, -6.0, 4.5, DEFAULT_PARAMS, dh_mode="steam")
+
+    def test_kpis_book_the_heat_pump_against_the_heat_it_sells(self):
+        cooling = CoolingPower(tcs_pump_w=900.0, fws_pump_w=1000.0, fan_w=300.0, chiller_w=0.0)
+        plain = compute_kpis(100e3, cooling, 50e3, 0.0, 70.0, DEFAULT_PARAMS.rack, DEFAULT_PARAMS.economics)
+        boosted = compute_kpis(100e3, cooling, 80e3, 0.0, 70.0, DEFAULT_PARAMS.rack, DEFAULT_PARAMS.economics,
+                               heat_pump_w=16e3, high_grade_heat=True)
+        assert boosted.ppue == plain.ppue  # pPUE stays a cooling metric
+        assert boosted.ere < plain.ere < plain.ppue
+        assert boosted.net_cost_per_h < plain.net_cost_per_h
 
 
 def test_throttling_curve():
