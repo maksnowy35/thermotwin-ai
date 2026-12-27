@@ -32,7 +32,8 @@ class ToolSpec:
 TELEMETRY_KEYS = (
     "t_chip", "t_chip_mean", "margin_k", "hottest_tray", "hotspot_k", "flow_spread_pct", "t_supply", "t_supply_sp",
     "t_return", "t_facility", "flow_lpm", "dp_bar", "pump_speed", "valve", "it_kw", "throttle", "cooling_kw", "ppue",
-    "wue", "dh_kw", "chiller_kw", "fan_kw", "pump_kw", "cost_per_h", "fouling_est", "pump_health_est",
+    "wue", "ere", "dh_kw", "dh_mode", "heat_pump_kw", "heat_pump_cop", "chiller_kw", "fan_kw", "pump_kw",
+    "cost_per_h", "fouling_est", "pump_health_est",
     "hotspot_ratio_est", "adiabatic", "chiller_saturated",
 )
 

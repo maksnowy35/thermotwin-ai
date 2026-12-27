@@ -60,7 +60,7 @@ async def update_settings(request: Request, session_id: SessionId, body: Setting
     twin = existing_twin(request, session_id)
     await asyncio.to_thread(
         twin.update_settings, body.base_load_kw, body.ambient_c, body.rh_pct, body.speed, body.manifold,
-        body.mpc_learning,
+        body.mpc_learning, body.dh_mode,
     )
     return {"speed": twin.speed, "scenario": twin.scenario.status(twin.t_s), "mpc_learning": twin.mpc_learning}
 

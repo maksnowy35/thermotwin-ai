@@ -47,6 +47,7 @@ class RunningTotals:
     chiller_kwh: float = 0.0
     fan_kwh: float = 0.0
     heat_recovered_kwh: float = 0.0
+    heat_pump_kwh: float = 0.0
     water_l: float = 0.0
     cost: float = 0.0
     co2_kg: float = 0.0
@@ -186,6 +187,7 @@ class ClosedLoopPlant:
             tray_flow_fractions=tray_shares,
             tray_blockage=np.asarray(blockage),
             conduction_scale=1.0 + scenario.tim_degradation,
+            dh_mode=scenario.dh_mode,
         )
         self.state = self.model.integrate(self.state, dt, self.inputs)
         self.t_s += dt
@@ -204,6 +206,7 @@ class ClosedLoopPlant:
             t_wet_bulb_c=t_wb,
             load_forecast=lambda times: scenario.planned_it_power_w(np.asarray(times) + offset),
             estimates=self.fdd.estimates(),
+            dh_mode=scenario.dh_mode,
         )
 
     @property
@@ -242,15 +245,17 @@ class ClosedLoopPlant:
         )
 
     def _compute_kpis(self) -> Kpis:
-        assert self.alg is not None
+        assert self.alg is not None and self.inputs is not None
         return compute_kpis(
             it_power_w=self.alg.it_power_w,
             cooling=self._cooling_power(),
-            recovered_heat_w=float(self.alg.plant.district_heating_w),
+            recovered_heat_w=float(self.alg.plant.heat_delivered_w),
             water_l_per_h=float(self.alg.plant.water_l_per_h),
             t_chip_c=self.temperatures.chip_max_c,
             rack=self.params.rack,
             economics=self.params.economics,
+            heat_pump_w=float(self.alg.plant.heat_pump_power_w),
+            high_grade_heat=self.inputs.dh_mode == "booster",
         )
 
     def _accumulate(self, dt: float) -> None:
@@ -264,7 +269,8 @@ class ClosedLoopPlant:
         totals.pump_kwh += (cooling.tcs_pump_w + cooling.fws_pump_w) / 1e3 * hours
         totals.chiller_kwh += cooling.chiller_w / 1e3 * hours
         totals.fan_kwh += cooling.fan_w / 1e3 * hours
-        totals.heat_recovered_kwh += float(self.alg.plant.district_heating_w) / 1e3 * hours
+        totals.heat_recovered_kwh += float(self.alg.plant.heat_delivered_w) / 1e3 * hours
+        totals.heat_pump_kwh += float(self.alg.plant.heat_pump_power_w) / 1e3 * hours
         totals.water_l += float(self.alg.plant.water_l_per_h) * hours
         totals.cost += self.kpis.net_cost_per_h * hours
         totals.co2_kg += self.kpis.co2_kg_per_h * hours
@@ -335,7 +341,12 @@ class ClosedLoopPlant:
             "throttle": _rounded(alg.throttle, 3),
             "q_hx_kw": _rounded(alg.q_hx_w / 1e3, 2),
             "eps_hx": _rounded(alg.hx_effectiveness, 3),
-            "dh_kw": _rounded(plant.district_heating_w / 1e3, 2),
+            # heat sold; with the booster that is the heat taken from the facility water plus compressor work
+            "dh_kw": _rounded(plant.heat_delivered_w / 1e3, 2),
+            "dh_source_kw": _rounded(plant.district_heating_w / 1e3, 2),
+            "heat_pump_kw": _rounded(plant.heat_pump_power_w / 1e3, 2),
+            "heat_pump_cop": _rounded(plant.heat_pump_cop, 2),
+            "dh_mode": self.inputs.dh_mode,
             "dh_demand_kw": _rounded(plant.district_heating_demand_w / 1e3, 1),
             "dry_cooler_kw": _rounded(plant.dry_cooler_w / 1e3, 2),
             "chiller_kw_th": _rounded(plant.chiller_w / 1e3, 2),
@@ -352,6 +363,7 @@ class ClosedLoopPlant:
             "water_l_h": _rounded(plant.water_l_per_h, 1),
             "margin_k": _rounded(kpis.thermal_margin_k, 2),
             "cost_per_h": _rounded(kpis.net_cost_per_h, 4),
+            "ere": _rounded(kpis.ere, 4),
             "co2_kg_h": _rounded(kpis.co2_kg_per_h, 3),
             "fouling_est": _rounded(estimates.hx_fouling, 3),
             "pump_health_est": _rounded(estimates.pump_health, 3),

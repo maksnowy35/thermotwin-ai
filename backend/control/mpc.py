@@ -269,6 +269,7 @@ class MpcSupervisor:
             t_wet_bulb_c=context.t_wet_bulb_c,
             pump_health=context.estimates.pump_health,
             hx_fouling=context.estimates.hx_fouling,
+            dh_mode=context.dh_mode,
         )
         ramps = (
             (config.supply_ramp_k_per_min / 60.0, config.flow_ramp_lpm_per_min / 60.0) if ramp_limited else (1e3, 1e5)

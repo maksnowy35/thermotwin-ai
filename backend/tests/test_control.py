@@ -154,6 +154,22 @@ class TestHotSpots:
         assert checked.totals.cooling_kwh == pytest.approx(plain.totals.cooling_kwh, rel=0.03)
 
 
+class TestDistrictHeatingModes:
+    def test_booster_sells_more_high_grade_heat_and_books_its_electricity(self, twin):
+        direct = advance(twin, 60)[-1]["plants"]
+        twin.update_settings(None, None, None, None, dh_mode="booster")
+        boosted = advance(twin, 120)[-1]["plants"]
+        for name in ("baseline", "mpc"):
+            plant = boosted[name]
+            assert plant["dh_mode"] == "booster"
+            assert plant["dh_kw"] == pytest.approx(plant["dh_source_kw"] + plant["heat_pump_kw"], abs=0.03)
+            assert 2.0 < plant["heat_pump_cop"] < 7.0
+            assert plant["dh_kw"] > direct[name]["dh_kw"]
+            assert plant["ere"] < plant["ppue"]
+        # a warmer source raises the heat pump's COP, and the MPC is free to run warmer than the baseline
+        assert boosted["mpc"]["heat_pump_cop"] > boosted["baseline"]["heat_pump_cop"]
+
+
 class TestModelMismatch:
     def test_learned_error_points_at_the_thermal_path(self, twin):
         twin.apply_action("tim_aging")

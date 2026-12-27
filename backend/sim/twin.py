@@ -122,10 +122,13 @@ class TwinSession:
             return scenario.status(now)
 
     def update_settings(self, base_load_kw: float | None, ambient_c: float | None, rh_pct: float | None,
-                        speed: float | None, manifold: str | None = None, mpc_learning: bool | None = None) -> None:
+                        speed: float | None, manifold: str | None = None, mpc_learning: bool | None = None,
+                        dh_mode: str | None = None) -> None:
         with self.lock:
             if manifold is not None:
                 self.scenario.set_manifold_layout(manifold)
+            if dh_mode is not None:
+                self.scenario.set_dh_mode(dh_mode)
             if mpc_learning is not None:
                 # off = shadow mode: the MPC keeps learning its error but does not use it
                 self._mpc_supervisor().apply_learned_correction = mpc_learning

@@ -23,3 +23,4 @@ class SupervisorContext:
     # job-scheduler view of IT power: planned load at the requested future times
     load_forecast: Callable[[np.ndarray], np.ndarray]
     estimates: Estimates
+    dh_mode: str = "direct"

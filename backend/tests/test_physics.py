@@ -121,6 +121,8 @@ def test_transient_energy_bookkeeping_closes(model):
         make_inputs(it_w=150e3, valve=0.9, t_db_c=30.0),
         make_inputs(it_w=150e3, valve=1.0, t_db_c=38.0, rh_pct=35.0, plant_setpoint_c=27.0),
         make_inputs(it_w=120e3, flow_lpm=170.0, valve=1.0, fouling=0.4, t_db_c=38.0, rh_pct=35.0),
+        # winter with the booster heat pump: the loop's balance uses the heat taken from the facility water
+        replace(make_inputs(it_w=150e3, valve=1.0, t_db_c=-5.0, rh_pct=80.0), dh_mode="booster"),
     ]
     start = model.initial_state(45.0, 36.0, 30.0, 27.0)
     state = start.copy()

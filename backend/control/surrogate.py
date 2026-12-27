@@ -33,6 +33,7 @@ class SurrogateInputs:
     t_wet_bulb_c: float
     pump_health: float = 1.0
     hx_fouling: float = 0.0
+    dh_mode: str = "direct"
 
 
 def ramped_setpoints(
@@ -137,6 +138,7 @@ class CoolingSurrogate:
         shape = (n_candidates, n_steps)
         out_chip, out_return, out_supply = np.empty(shape), np.empty(shape), np.empty(shape)
         out_cooling, out_dh, out_water = np.empty(shape), np.empty(shape), np.empty(shape)
+        out_heat_pump = np.empty(shape)
 
         step = self.step_s
         for k in range(n_steps):
@@ -166,6 +168,7 @@ class CoolingSurrogate:
                 inputs.t_wet_bulb_c,
                 self.facility_flow,
                 params,
+                inputs.dh_mode,
             )
             facility_eq = plant.t_outlet_c + self.fws_shaft_w / self.facility_capacity_rate
             t_facility = facility_eq + (t_facility - facility_eq) * np.exp(
@@ -178,14 +181,18 @@ class CoolingSurrogate:
             out_cooling[:, k] = (
                 pump_electrical[:, k] + self.fws_electrical_w + plant.fan_power_w + plant.chiller_power_w
             )
-            out_dh[:, k] = plant.district_heating_w
+            out_dh[:, k] = plant.heat_delivered_w
+            out_heat_pump[:, k] = plant.heat_pump_power_w
             out_water[:, k] = plant.water_l_per_h
 
         economics = params.economics
+        heat_price = (
+            economics.high_grade_heat_price_per_kwh if inputs.dh_mode == "booster" else economics.heat_price_per_kwh
+        )
         cost_per_h = (
-            out_cooling / 1000.0 * economics.electricity_price_per_kwh
+            (out_cooling + out_heat_pump) / 1000.0 * economics.electricity_price_per_kwh
             + out_water / 1000.0 * economics.water_price_per_m3
-            - out_dh / 1000.0 * economics.heat_price_per_kwh
+            - out_dh / 1000.0 * heat_price
         )
         return SurrogateResult(
             supply_setpoint_c=supply_sp,

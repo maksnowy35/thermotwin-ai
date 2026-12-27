@@ -58,6 +58,8 @@ class LoopInputs:
     tray_blockage: np.ndarray | None = None
     # die-to-cold-plate (TIM) resistance relative to the design value, on every package
     conduction_scale: float = 1.0
+    # district heating: "direct" exchanger into a low-temperature network or "booster" heat pump
+    dh_mode: str = "direct"
 
 
 @dataclass(frozen=True)
@@ -201,6 +203,7 @@ class LoopModel:
             inputs.t_wet_bulb_c,
             self.facility_flow_kg_s,
             params,
+            inputs.dh_mode,
         )
         demand = max(inputs.it_demand_w, 1e-9)
         return LoopAlgebraics(

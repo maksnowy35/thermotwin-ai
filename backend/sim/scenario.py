@@ -22,6 +22,7 @@ DEFAULT_BLOCKED_TRAY = 11
 DEFAULT_BLOCKAGE = 0.5
 DEFAULT_TIM_DEGRADATION = 0.4
 MANIFOLD_LAYOUTS = ("U", "Z")
+DH_MODES = ("direct", "booster")
 
 
 def _smoothstep(x: np.ndarray) -> np.ndarray:
@@ -82,6 +83,8 @@ class Scenario:
         self.hx_fouling = 0.0
         self.pump_health = 1.0
         self.manifold_layout = "U"
+        # which district-heating network the recovered heat goes to (plant equipment, shared by both plants)
+        self.dh_mode = "direct"
         # one tray's cold plates with part of their micro-channels blocked (debris, corrosion products)
         self.blocked_tray: int | None = None
         self.blockage = 0.0
@@ -155,6 +158,11 @@ class Scenario:
             raise ValueError(f"unknown manifold layout {layout!r}")
         self.manifold_layout = layout
 
+    def set_dh_mode(self, mode: str) -> None:
+        if mode not in DH_MODES:
+            raise ValueError(f"unknown district-heating mode {mode!r}")
+        self.dh_mode = mode
+
     def clear_faults(self) -> None:
         self.hx_fouling = 0.0
         self.pump_health = 1.0
@@ -189,6 +197,7 @@ class Scenario:
             "blocked_cold_plate": blocked,
             "tim_degradation": round(self.tim_degradation, 3),
             "manifold": self.manifold_layout,
+            "dh_mode": self.dh_mode,
             "base_load_kw": round(self.base_load_w / 1e3, 1),
             "nominal_ambient_c": round(self.nominal_ambient_c, 1),
             "nominal_rh_pct": round(self.nominal_rh_pct, 1),

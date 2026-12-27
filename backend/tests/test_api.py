@@ -78,6 +78,9 @@ def test_cold_plate_blockage_and_manifold_layout(client):
     shadow = client.patch(f"/api/twin/{session}/settings", json={"mpc_learning": False}).json()
     assert shadow["mpc_learning"] is False
     assert client.get(f"/api/twin/{session}/snapshot").json()["mpc_learning"] is False
+    booster = client.patch(f"/api/twin/{session}/settings", json={"dh_mode": "booster"}).json()
+    assert booster["scenario"]["dh_mode"] == "booster"
+    assert client.patch(f"/api/twin/{session}/settings", json={"dh_mode": "steam"}).status_code == 422
     aged = client.post(f"/api/twin/{session}/action", json={"action": "tim_aging"}).json()
     assert aged["tim_degradation"] == pytest.approx(0.4)
     cleared = client.post(f"/api/twin/{session}/action", json={"action": "clear_faults"}).json()
