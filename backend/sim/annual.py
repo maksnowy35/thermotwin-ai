@@ -269,6 +269,8 @@ def run_annual(spec: AnnualSpec, params: TwinParams = DEFAULT_PARAMS) -> dict:
         logger.warning("annual MPC: %d hours without a feasible grid point", np.count_nonzero(~mpc["feasible"]))
 
     month = year.month
+    baseline_summary = _summarise(baseline, it_w, month)
+    mpc_summary = _summarise(mpc, it_w, month)
     result = {
         "spec": asdict(spec),
         "climate": {
@@ -279,10 +281,10 @@ def run_annual(spec: AnnualSpec, params: TwinParams = DEFAULT_PARAMS) -> dict:
         },
         "training_hours": int(np.count_nonzero(it_w >= TRAINING_LOAD_W)),
         "days_in_month": DAYS_IN_MONTH.tolist(),
-        "baseline": _summarise(baseline, it_w, month),
-        "mpc": _summarise(mpc, it_w, month),
+        "baseline": baseline_summary,
+        "mpc": mpc_summary,
     }
-    b, m = result["baseline"]["totals"], result["mpc"]["totals"]
+    b, m = baseline_summary["totals"], mpc_summary["totals"]
     result["summary"] = {
         "cooling_energy_saving_pct": round(100.0 * (1.0 - m["cooling_mwh"] / b["cooling_mwh"]), 1),
         "cost_saving_k": round(b["cost_k"] - m["cost_k"], 2),
