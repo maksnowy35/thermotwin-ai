@@ -11,6 +11,9 @@ from dataclasses import dataclass, field
 from ai.tools import ToolContext, ToolError, execute_tool, summarize_tool_result
 
 INTENT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "annual": ("annual", "a year", "per year", "yearly", "whole year", "over a year", "booster", "heat pump",
+               "roczn", "w roku", "przez rok", "pompa ciepła", "pompy ciepła", "pompą ciepła", "pompę ciepła",
+               "pompa ciepla"),
     "counterfactual": ("what if", "what happens", "counterfactual", "simulate", "would happen", "co jeśli",
                        "co jesli", "co się stanie", "co sie stanie", "symul"),
     "diagnose": ("diagnos", "what's wrong", "what is wrong", "root cause", "why ", "fault", "anomal", "alarm",
@@ -18,7 +21,10 @@ INTENT_KEYWORDS: dict[str, tuple[str, ...]] = {
     "pareto": ("pareto", "trade-off", "tradeoff", "optimal flow", "best flow", "sweep", "design space", "kompromis"),
     "status": ("status", "telemetry", "right now", "current", "how is", "how are", "ppue", "margin", "stan ", "teraz"),
 }
-INTENT_PRIORITY = ("counterfactual", "diagnose", "pareto", "status")
+INTENT_PRIORITY = ("annual", "counterfactual", "diagnose", "pareto", "status")
+BOOSTER_WORDS = ("booster", "heat pump", "70 °c", "70°c", "pompa ciepła", "pompy ciepła", "pompą ciepła",
+                 "pompę ciepła", "pompie ciepła", "pompa ciepla")
+TRAINING_WORDS = ("training", "trening", "uczeni")
 
 PUMP_WORDS = ("pump", "impeller", "cavitation", "efficiency", "vfd", "pomp", "wirnik", "kawitac")
 FOULING_WORDS = ("foul", "exchanger", " hx", "resistance", "scal", "zanieczy", "wymienni")
@@ -259,6 +265,53 @@ def _render_status(result: dict) -> str:
     return "\n".join(lines)
 
 
+def extract_annual_args(message: str) -> dict:
+    text = message.lower()
+    args: dict = {"dh_mode": "booster" if any(word in text for word in BOOSTER_WORDS) else "direct"}
+    for match in PERCENT_PATTERN.finditer(text):
+        if _distance_to(text, match.start(), TRAINING_WORDS) <= NEARBY_CHARS:
+            args["training_share_pct"] = _number(match.group(1))
+            break
+    return args
+
+
+def _render_annual(result: dict) -> str:
+    base, mpc = result["baseline"]["totals"], result["mpc"]["totals"]
+    booster = result["spec"]["dh_mode"] == "booster"
+    network = "booster heat pump into a 70 °C network" if booster else "direct exchanger into a low-temperature network"
+    rows = [
+        ("Cooling electricity", "cooling_mwh", "MWh", 1),
+        ("Annual pPUE", "ppue", "", 3),
+        ("Heat sold", "heat_sold_mwh", "MWh", 0),
+        *([("Heat-pump electricity", "heat_pump_mwh", "MWh", 0)] if booster else []),
+        ("ERE", "ere", "", 3),
+        ("Spray water", "water_m3", "m³", 1),
+        ("Net energy cost", "cost_k", "k$", 1),
+        ("CO2", "co2_t", "t", 0),
+        ("Lowest margin to throttling", "min_margin_k", "K", 1),
+    ]
+    lines = [
+        f"### Typical Warsaw year — {network}",
+        f"{result['training_hours']} h of 150 kW training, the rest 85 kW inference; ambient "
+        f"{result['climate']['min_c']:.0f} to {result['climate']['max_c']:.0f} °C.",
+        "",
+        "| | Baseline PID | AI MPC (steady optimum) |",
+        "|---|---|---|",
+    ]
+    lines += [f"| {label} | {base[key]:.{digits}f} {unit} | {mpc[key]:.{digits}f} {unit} |"
+              for label, key, unit, digits in rows]
+    summary = result["summary"]
+    lines += [
+        "",
+        f"The MPC's operating points use **{summary['cooling_energy_saving_pct']:.0f} % less cooling electricity** "
+        f"and save {summary['cost_saving_k']:.1f} k$ and {summary['co2_saving_t']:.0f} t CO2 a year.",
+        "",
+        "_Hour-by-hour steady state over a typical year built from 1991–2020 monthly normals; transients are not "
+        "included._",
+    ]
+    return "\n".join(lines)
+
+
 def _render_pareto(result: dict) -> str:
     knee = result["knee"]
     if knee is None:
@@ -284,6 +337,7 @@ HELP_TEXT = """I am the ThermoTwin copilot (offline deterministic mode — no LL
 - **Diagnose faults** — *"Diagnose the current anomalies"*
 - **Summarise live telemetry** — *"What is the status right now?"*
 - **Explore the design space** — *"Show me the Pareto trade-off between flow and cooling power"*
+- **Look at a whole year** — *"What would a booster heat pump earn over a year?"*
 
 Every number I report comes from a fresh simulation or the live twin."""
 
@@ -292,6 +346,9 @@ def answer(message: str, context: ToolContext) -> LocalReply:
     intent = classify_intent(message)
     trace: list[dict] = []
     try:
+        if intent == "annual":
+            result = _call(context, "run_annual_report", extract_annual_args(message), trace)
+            return LocalReply(_render_annual(result), trace)
         if intent == "counterfactual":
             result = _call(context, "run_counterfactual", extract_counterfactual_args(message), trace)
             return LocalReply(_render_counterfactual(result), trace)

@@ -6,7 +6,7 @@ import json
 import httpx
 import pytest
 
-from ai.local_agent import classify_intent, extract_counterfactual_args
+from ai.local_agent import classify_intent, extract_annual_args, extract_counterfactual_args
 from ai.providers import AnthropicProvider, OpenAICompatibleProvider
 from ai.tools import ToolContext
 
@@ -60,6 +60,13 @@ def test_slot_filling_thermal_interface_aging():
     # "time" is not "TIM"
     same_time = extract_counterfactual_args("pump efficiency drops by 30% at the same time")
     assert same_time == {"pump_efficiency_drop_pct": 30.0}
+
+
+def test_annual_questions_route_to_the_annual_report():
+    assert classify_intent("What would a booster heat pump earn over a year?") == "annual"
+    assert extract_annual_args("annual pPUE with 60 % training and a heat pump") == {
+        "dh_mode": "booster", "training_share_pct": 60.0}
+    assert extract_annual_args("Ile ciepła sprzedamy w roku?") == {"dh_mode": "direct"}
 
 
 def test_slot_filling_polish():

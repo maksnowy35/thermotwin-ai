@@ -1,11 +1,12 @@
-"""Batch analyses: Pareto sweep and standalone counterfactual runs."""
+"""Batch analyses: Pareto sweep, standalone counterfactual runs and the annual evaluation."""
 
 import asyncio
 
 from fastapi import APIRouter, Request
 
-from app.schemas import CounterfactualRequest, SweepRequest
+from app.schemas import AnnualRequest, CounterfactualRequest, SweepRequest
 from db import repository
+from sim.annual import AnnualSpec, run_annual
 from sim.counterfactual import CounterfactualSpec, run_counterfactual
 from sim.pareto import SweepSpec, run_pareto_sweep
 
@@ -29,6 +30,13 @@ async def pareto_sweep(request: Request, body: SweepRequest) -> dict:
     await repository.save_run(request.app.state.db, "sweep", "sweep", spec.duration_s,
                               {"n_points": result["n_points"], "knee": knee, "request": body.model_dump()})
     return result
+
+
+@router.post("/annual")
+async def annual(body: AnnualRequest) -> dict:
+    # cached per request: the typical year and the load profile are seeded, so results are reproducible
+    spec = AnnualSpec(dh_mode=body.dh_mode, training_share=round(body.training_share_pct, 1) / 100.0)
+    return await asyncio.to_thread(run_annual, spec)
 
 
 @router.post("/counterfactual")

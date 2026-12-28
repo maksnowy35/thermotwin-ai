@@ -88,6 +88,14 @@ def test_cold_plate_blockage_and_manifold_layout(client):
     assert cleared["tim_degradation"] == 0.0
 
 
+def test_annual_report(client):
+    body = client.post("/api/annual", json={"dh_mode": "booster", "training_share_pct": 40}).json()
+    assert body["spec"]["dh_mode"] == "booster"
+    assert len(body["mpc"]["monthly"]["cooling_mwh"]) == 12
+    assert body["summary"]["cooling_energy_saving_pct"] > 0.0
+    assert client.post("/api/annual", json={"dh_mode": "steam"}).status_code == 422
+
+
 def test_fault_injection_reaches_anomaly_log(client):
     session = "fault-session-0001"
     client.post(f"/api/twin/{session}")

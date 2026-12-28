@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from sim.annual import AnnualSpec, run_annual
 from sim.counterfactual import CounterfactualSpec, run_counterfactual
 from sim.pareto import SweepSpec, run_pareto_sweep
 from sim.twin import TwinSession
@@ -198,6 +199,12 @@ def diagnose_faults(context: ToolContext, _args: dict) -> dict:
     }
 
 
+def run_annual_tool(context: ToolContext, args: dict) -> dict:
+    mode = "booster" if args.get("dh_mode") == "booster" else "direct"
+    share = _clamp(args.get("training_share_pct"), 0.0, 90.0, 40.0)
+    return run_annual(AnnualSpec(dh_mode=mode, training_share=round(share, 1) / 100.0))
+
+
 def run_pareto_tool(context: ToolContext, args: dict) -> dict:
     supply = args.get("supply_temps_c")
     spec = SweepSpec(
@@ -274,6 +281,24 @@ TOOLS = (
         },
         run_pareto_tool,
     ),
+    ToolSpec(
+        "run_annual_report",
+        "Hour-by-hour steady-state evaluation of a typical Warsaw year (1991-2020 normals) for the baseline and "
+        "the MPC's steady optimum: annual cooling energy, pPUE, WUE, ERE, heat sold, heat-pump electricity, cost "
+        "and CO2, by month. Use for yearly questions and to compare the direct district-heating exchanger with "
+        "the booster heat pump.",
+        {
+            "type": "object",
+            "properties": {
+                "dh_mode": {"type": "string", "enum": ["direct", "booster"],
+                            "description": "direct: low-temperature network; booster: heat pump into a 70 °C network."},
+                "training_share_pct": {"type": "number", "minimum": 0, "maximum": 90,
+                                       "description": "Share of the hours with a 150 kW training job."},
+            },
+            "additionalProperties": False,
+        },
+        run_annual_tool,
+    ),
 )
 TOOLS_BY_NAME = {tool.name: tool for tool in TOOLS}
 
@@ -291,6 +316,14 @@ def execute_tool(name: str, args: dict | None, context: ToolContext) -> tuple[di
 
 def compact_for_llm(name: str, result: dict) -> dict:
     """Strip the time series the UI plots; the model only needs the scalar results."""
+    if name == "run_annual_report":
+        return {
+            "spec": result["spec"],
+            "summary": result["summary"],
+            "baseline": {key: result["baseline"][key] for key in ("totals", "monthly")},
+            "mpc": {key: result["mpc"][key] for key in ("totals", "monthly")},
+            "climate": {key: result["climate"][key] for key in ("monthly_mean_c", "min_c", "max_c")},
+        }
     if name != "run_counterfactual":
         return result
     compact = {"spec": result["spec"], "results": {}}
@@ -318,6 +351,10 @@ def summarize_tool_result(name: str, result: dict) -> str:
             return "no feasible design"
         return (f"{result['n_points']} designs; knee at {knee['flow_lpm']:.0f} L/min, R×{knee['r_scale']}, "
                 f"{knee['supply_c']:.0f} °C → {knee['peak_t_chip_c']:.1f} °C / {knee['cooling_kw']:.2f} kW")
+    if name == "run_annual_report":
+        totals = result["mpc"]["totals"]
+        return (f"{result['spec']['dh_mode']}: MPC {totals['cooling_mwh']:.1f} MWh cooling, "
+                f"{result['summary']['cooling_energy_saving_pct']:.0f} % below baseline")
     if name == "get_live_telemetry":
         mpc = result["controllers"]["mpc"]
         base = result["controllers"]["baseline"]

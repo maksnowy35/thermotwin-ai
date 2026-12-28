@@ -56,6 +56,11 @@ class SweepRequest(BaseModel):
         return _check_range(values, 25.0, 45.0, "supply_temps_c")
 
 
+class AnnualRequest(BaseModel):
+    dh_mode: Literal["direct", "booster"] = "direct"
+    training_share_pct: float = Field(40.0, ge=0.0, le=90.0)
+
+
 class CounterfactualRequest(BaseModel):
     burst_level_kw: float = Field(150.0, ge=40.0, le=180.0)
     base_load_kw: float = Field(85.0, ge=20.0, le=150.0)
