@@ -6,7 +6,7 @@
 # backend (from backend/)
 python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt pytest hypothesis ruff mypy
 .venv/bin/uvicorn app.main:app --reload --port 8000
-.venv/bin/pytest                       # ~30 s; tests/test_physics.py is the physics gate
+.venv/bin/pytest                       # ~60 s; tests/test_physics.py is the physics gate
 .venv/bin/ruff check . && .venv/bin/mypy physics control sim ai db app
 .venv/bin/python scripts/benchmark.py  # numbers quoted in the README
 
@@ -20,7 +20,7 @@ npm run build                          # tsc --noEmit + vite build
 - `backend/physics/` — pure physics, vectorised NumPy where the MPC and the sweep need it. `loop_model.py` is the RK45 ODE.
 - `backend/control/` — `regulatory.py` (PI loops shared by both modes), `baseline.py`, `mpc.py` + `surrogate.py`.
 - `backend/sim/` — `closed_loop.py` (one controlled plant), `twin.py` (scenario + two plants), `fdd.py`,
-  `counterfactual.py`, `pareto.py`, `scenario.py`.
+  `counterfactual.py`, `pareto.py`, `scenario.py`, `climate.py` (typical year), `annual.py` (steady-state year).
 - `backend/ai/` — `tools.py` (what the copilot can call), `local_agent.py` (offline engine), `providers.py`
   (HTTP tool loops), `copilot.py` (provider selection and fallback).
 - `backend/app/` — FastAPI factory, routers, per-session twin manager, settings.
@@ -44,3 +44,4 @@ npm run build                          # tsc --noEmit + vite build
 - SQLAlchemy's asyncio extension needs `greenlet`, hence `sqlalchemy[asyncio]` in the requirements.
 - TypeScript is v7; ECharts option props are typed as `EChartsCoreOption`, and ECharts is imported modularly.
 - A fresh `TwinSession` takes a few seconds to settle; `TwinManager` warms one template at start-up and clones it.
+- `run_annual` is memoised per (mode, training share, seed); the first call for a new combination takes about a second.

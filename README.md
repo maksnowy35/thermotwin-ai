@@ -9,7 +9,9 @@ job scheduler's planned load and learns where its own physics model is wrong. Th
 by real manifolds, so flow maldistribution and hot spots are part of the physics. You can inject
 a training burst, a heatwave, heat-exchanger fouling, pump cavitation, a blocked cold plate or
 aged thermal paste and watch both plants respond, then ask an engineering copilot what-if questions that it answers by
-running real closed-loop simulations.
+running real closed-loop simulations. An annual view runs every hour of a typical Warsaw year for
+both strategies, with the heat sold either straight into a low-temperature network or through a
+booster heat pump into a conventional 70 °C one.
 
 ![Live twin: P&ID with the per-tray rack heat map, baseline vs MPC KPIs, synchronized telemetry](docs/screenshots/live-twin.png)
 
@@ -83,6 +85,35 @@ cooling energy.
 
 ![Rack heat map with a blocked cold plate: tray 12 starved of flow and outlined as the hot spot](docs/screenshots/hot-spot.png)
 
+### A typical year
+
+Every hour of a typical Warsaw year (1991–2020 normals, a training job in 40 % of the hours),
+each at steady state; the MPC column is the operating point it settles at for that hour's load
+and weather ([method](docs/PHYSICS.md#8-typical-year-and-annual-evaluation)):
+
+| Typical Warsaw year, 40 % training | Baseline, direct | MPC, direct | Baseline, booster | MPC, booster |
+|---|---|---|---|---|
+| Cooling electricity | 38.7 MWh | 14.5 MWh | 37.8 MWh | 16.8 MWh |
+| pPUE | 1.040 | 1.015 | 1.039 | 1.018 |
+| Heat sold | 327 MWh | 569 MWh | 767 MWh | 749 MWh |
+| Heat-pump electricity | – | – | 202 MWh | 145 MWh |
+| ERE (energy reuse effectiveness) | 0.701 | 0.424 | 0.453 | 0.390 |
+| Spray water | 14.1 m³ | 0.0 m³ | 11.1 m³ | 0.0 m³ |
+| Net energy cost (incl. IT power) | 138.8 k$ | 126.7 k$ | 130.7 k$ | 119.9 k$ |
+| CO₂ after heat credit | 285 t | 228 t | 268 t | 244 t |
+| Minimum margin to throttling | 19.4 K | 5.1 K | 19.4 K | 5.5 K |
+
+Over the year the MPC needs 63 % less cooling electricity with direct heat recovery and 56 % with
+the booster, nearly nine tenths of it pump power: it holds the supply at its 44 °C limit except
+while a training job needs the margin, so it moves far less coolant. With a direct connection,
+warm water also sells 74 % more heat, because more of it is above the network's 30 °C return.
+With the booster, sales are capped by the 70 °C network's demand and by the waste heat available,
+so the source temperature mostly changes what the heat costs in compressor work: 29 % less with
+the MPC for 2 % less heat sold, and ERE drops from 0.45 to 0.39. The trim chiller never runs in this year and the baseline's spray pads
+run for about 80 hours. The yearly saving is 12.1 k$ and 57 t CO₂ with the direct connection.
+
+![Annual energy: year totals, monthly cooling electricity and heat sold, typical-year weather and the supply-temperature duration curve](docs/screenshots/annual.png)
+
 ## What is inside
 
 | Area | Implementation |
@@ -93,11 +124,12 @@ cooling energy.
 | Rack manifolds | U- or Z-type supply and return headers with tee momentum (static regain, combining loss) and Darcy friction; per-tray flow split by fixed point + Newton, cached |
 | Hydraulics | Darcy–Weisbach piping (Swamee–Jain), laminar + inertial cold-plate Δp, chevron-plate HX Δp, VFD pump curve with affinity laws and impeller health |
 | CDU heat exchanger | Counterflow ε-NTU, UA scaled with flow and properties (`Nu ∝ Re^0.7 Pr^0.4`), fouling resistance |
-| Plant | District-heating recovery HX → dry cooler with adiabatic pads (wet-bulb via Stull 2011) → air-cooled trim chiller with Carnot-adjusted COP |
-| KPIs | pPUE, WUE, margin to throttling, net energy cost ($/h), CO₂ |
+| Plant | District-heating recovery HX, or a booster heat pump (Carnot-fraction COP) into a 70 °C network → dry cooler with adiabatic pads (wet-bulb via Stull 2011) → air-cooled trim chiller with Carnot-adjusted COP |
+| KPIs | pPUE, WUE, ERE, margin to throttling, net energy cost ($/h), CO₂ |
 | Control | Shared PI regulatory layer; baseline rules vs MPC (vectorised physics surrogate, ramp limits, scheduler look-ahead, offset-free bias, adaptive plant approach, hottest-tray scaling, burst contingency check, learned prediction-error model) |
 | Fault detection | Residuals: measured vs clean-model UA (fouling), inverted pump curve (impeller health), per-tray junction spread (hot spots); hysteresis alarms stored in SQLite |
 | Design sweep | Flow × cold-plate resistance × supply temperature, all stacked into one vectorised RK45 call; Pareto front + knee |
+| Annual evaluation | Typical Warsaw year from 1991–2020 monthly normals (spline, seeded AR(1) weather, diurnal cycle); 8760 steady-state hours per strategy, the MPC's steady optimum from a supply × flow grid, in about a second |
 | Copilot | Tool calling over plain HTTP (OpenAI-compatible incl. Ollama / LM Studio, Anthropic) with an offline deterministic engine as default |
 | Frontend | React 19, TypeScript, Vite, Tailwind v4, ECharts; live SVG P&ID; SSE telemetry |
 
@@ -138,7 +170,7 @@ its offline engine, which parses the question, calls the same tools and renders 
 **Tests and checks**
 
 ```bash
-make test        # 112 pytest tests: physics, manifolds, control, learning, API, copilot
+make test        # 137 pytest tests: physics, manifolds, control, learning, climate, annual, API, copilot
 make lint        # ruff + mypy + tsc
 make benchmark   # the results table above
 ```
@@ -151,11 +183,13 @@ flowchart LR
         UI[P&ID, KPIs, charts]
         CP[Copilot drawer]
         PX[Pareto explorer]
+        AY[Annual energy]
     end
     subgraph API["FastAPI (async)"]
         TW["/api/twin/{id}/stream (SSE)"]
         ACT["/api/twin/{id}/action, settings"]
         SW["/api/sweep"]
+        AN["/api/annual"]
         CH["/api/copilot/chat"]
     end
     subgraph Sim["Simulation core"]
@@ -166,18 +200,20 @@ flowchart LR
         FDD[Fault detection residuals]
         PAR[Vectorised Pareto sweep]
         CF[Counterfactual runner]
+        YR["Annual evaluator: typical year × steady state"]
     end
     subgraph AI["Copilot"]
         PRV["Providers: OpenAI-compatible / Anthropic / offline"]
-        TOOLS["Tools: telemetry, counterfactual, diagnosis, sweep"]
+        TOOLS["Tools: telemetry, counterfactual, diagnosis, sweep, annual report"]
     end
     DB[(SQLite: runs, anomalies)]
 
     UI <-- frames 4 Hz --> TW
     UI --> ACT
     PX --> SW --> PAR
+    AY --> AN --> YR
     CP --> CH --> PRV --> TOOLS
-    TOOLS --> CF & PAR & TS
+    TOOLS --> CF & PAR & TS & YR
     TW --> TM --> TS --> CL1 & CL2
     CL1 & CL2 --> FDD
     TW --> DB
@@ -188,13 +224,13 @@ flowchart LR
 backend/
   physics/     properties, psychrometrics, hydraulics, manifold, heat_exchanger, cold_plate, plant, loop_model (RK45), kpis
   control/     pid, regulatory (shared PI layer), baseline, mpc, surrogate (vectorised model for the MPC), residual (learned error)
-  sim/         scenario, closed_loop, fdd, twin, counterfactual, pareto
+  sim/         scenario, closed_loop, fdd, twin, counterfactual, pareto, climate (typical year), annual
   ai/          tools, local_agent (offline), providers (HTTP tool loops), copilot
   db/          SQLAlchemy 2 async models and repository
   app/         FastAPI factory, routers, settings, session manager
-  tests/       test_physics, test_manifold, test_control, test_learning, test_api, test_copilot
+  tests/       test_physics, test_manifold, test_control, test_learning, test_climate, test_annual, test_api, test_copilot
   scripts/     benchmark.py
-frontend/src/  components (PidDiagram, KpiBoard, TelemetryCharts, ParetoExplorer, CopilotDrawer, ...), hooks, lib
+frontend/src/  components (PidDiagram, KpiBoard, TelemetryCharts, ParetoExplorer, AnnualReport, CopilotDrawer, ...), hooks, lib
 docs/          PHYSICS.md (full formulation), DEPLOY.md, DEVELOPMENT.md, screenshots
 ```
 
@@ -272,16 +308,16 @@ median at equal power raises an alarm naming the tray. Threshold crossings with 
 anomaly events in SQLite.
 
 The copilot's tools are `get_live_telemetry`, `run_counterfactual` (with/without faults, both
-controllers), `diagnose_faults` and `run_pareto_sweep`. LLM output is never used to drive the
-plant; it is advisory and every number is grounded in a tool result. The offline engine handles
-English and Polish questions such as *"What happens if pump efficiency drops by 30 % during a
-150 kW burst?"*.
+controllers), `diagnose_faults`, `run_pareto_sweep` and `run_annual_report`. LLM output is never
+used to drive the plant; it is advisory and every number is grounded in a tool result. The offline
+engine handles English and Polish questions such as *"What happens if pump efficiency drops by
+30 % during a 150 kW burst?"* or *"Ile ciepła sprzedamy w roku z pompą ciepła?"*.
 
 ![Copilot running a counterfactual](docs/screenshots/copilot.png)
 
 ## Verification
 
-`backend/tests` (112 tests, about 55 s):
+`backend/tests` (137 tests, about 60 s):
 
 | Check | Result |
 |---|---|
@@ -296,6 +332,9 @@ English and Polish questions such as *"What happens if pump efficiency drops by 
 | Fault detection | fouling estimate 0.40 ± 0.05, pump health 0.75 ± 0.03, blocked tray named, no false alarms when healthy |
 | Hot spots | MPC keeps a half-blocked tray out of throttling through a burst; the contingency check buys > 1.5 K of margin |
 | Learning | recovers a power-proportional error from noisy samples; stays in shadow mode with few samples or no structure; after paste aging the learned error is < 30 % of the physics error and buys > 1.5 K of margin without extra energy |
+| Booster heat pump | delivered heat = source heat + compressor work to 10⁻¹²; COP below Carnot and never falling as the source warms; facility water never cooled below its setpoint; pPUE unchanged, ERE and cost book the compressor against the heat sold |
+| Typical year | monthly means equal the 1991–2020 normals to 10⁻⁶ K, daily ranges within 0.6 K and mean RH within 2 points of theirs; frost below −10 °C and afternoons near 30 °C; reproducible from the seed |
+| Annual evaluation | rejected heat equals the CDU duty at every feasible point; MPC keeps ≥ 5 K in all 8760 hours with no unmet hour; monthly sums equal the totals; the booster sells more heat at a lower ERE |
 | API / copilot | SSE stream, validation, persistence; OpenAI and Anthropic tool loops against mocked endpoints |
 
 CI (`.github/workflows/ci.yml`) runs ruff, mypy, pytest, the frontend type-check/build and a
@@ -330,6 +369,14 @@ Docker build.
   fault-detector feedback absorb.
 * **Priority dispatch in the plant** (heat sale → free cooling → compressor) instead of optimal
   dispatch; it is what most plants do and keeps the MPC's lever honest (setpoints only).
+* **Steady state per hour for the annual view.** The loop settles in minutes, so each hour of
+  the year is a steady state, and both strategies over 8760 hours (456 grid points per hour for
+  the MPC) evaluate in about a second instead of hours of RK45. The price: bursts, ramps and the
+  MPC's contingency reserve are not in the annual numbers, so the MPC column is the steady optimum
+  the live controller converges to, not a simulation of it.
+* **A synthetic typical year instead of a weather file**: no download or licence, every input
+  traceable to a published normal, reproducible from a seed. Weather persistence beyond the AR(1)
+  day-to-day anomaly (a week-long heatwave) is not represented.
 * **SSE instead of WebSockets**: telemetry is one-way; commands are REST calls. SSE survives proxies
   and free-tier load balancers better.
 * **One twin per browser session**, cloned from a pre-settled template, with a speed governor
@@ -360,6 +407,8 @@ included), Railway and Fly.io.
 
 The parameters describe a representative rack, CDU and plant, not a specific vendor. Packages
 within a tray are identical and the pump sees the lumped system curve (see above), the facility
-loop is a dedicated slice rather than a shared header, the
-district-heating network accepts heat above its 30 °C return without a booster heat pump, and
-the trim chiller has no part-load curve. The load ripple is deterministic and stylised.
+loop is a dedicated slice rather than a shared header, district-heating demand is a degree-day
+profile rather than a network model, the booster's COP is a fixed fraction of Carnot, and the trim
+chiller has no part-load curve. The load ripple is deterministic and stylised. The annual figures
+are hour-by-hour steady states over a synthetic typical year: they leave out transients and do not
+stand in for a measured reference year.

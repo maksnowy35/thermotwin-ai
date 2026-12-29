@@ -8,6 +8,8 @@ Runs the canned 30-minute scenario used in the README and prints a markdown tabl
 and two shorter ones: half of tray 12's cold-plate channels blocked at minute 1 with a 150 kW burst
 at minute 4 (baseline, MPC, MPC without its contingency check), and thermal paste aged by 40 % at
 minute 1 with a burst at minute 6 (baseline, MPC, MPC with its learned correction in shadow mode).
+Last, the annual evaluation over the typical Warsaw year (40 % training hours) for both
+district-heating modes.
 Usage:  python scripts/benchmark.py   (from backend/)
 """
 
@@ -22,6 +24,7 @@ from control.mpc import MpcConfig, MpcSupervisor
 from physics.loop_model import LoopInputs, LoopModel
 from physics.params import DEFAULT_PARAMS
 from physics.psychrometrics import wet_bulb_stull
+from sim.annual import AnnualSpec, run_annual
 from sim.closed_loop import ClosedLoopPlant, RunningTotals
 from sim.scenario import Scenario
 from sim.twin import TwinSession
@@ -77,6 +80,32 @@ def print_comparison(title: str, totals: dict[str, RunningTotals]) -> None:
     ):
         cells = " | ".join(f"{getattr(run, key):.{digits}f} {unit}" for run in totals.values())
         print(f"| {label} | {cells} |")
+
+
+def print_annual() -> None:
+    years = {mode: run_annual(AnnualSpec(dh_mode=mode)) for mode in ("direct", "booster")}
+    columns = ("Baseline, direct", "MPC, direct", "Baseline, booster", "MPC, booster")
+    print("\n| Typical Warsaw year, 40 % training | " + " | ".join(columns) + " |")
+    print("|---|---|---|---|---|")
+    for label, unit, key, digits in (
+        ("Cooling electricity", "MWh", "cooling_mwh", 1),
+        ("pPUE", "", "ppue", 3),
+        ("Heat sold", "MWh", "heat_sold_mwh", 0),
+        ("Heat-pump electricity", "MWh", "heat_pump_mwh", 0),
+        ("ERE", "", "ere", 3),
+        ("Spray water", "m³", "water_m3", 1),
+        ("Net energy cost (incl. IT power)", "k$", "cost_k", 1),
+        ("CO₂ after heat credit", "t", "co2_t", 0),
+        ("Minimum margin to throttling", "K", "min_margin_k", 1),
+    ):
+        suffix = f" {unit}" if unit else ""
+        values = [years[mode][policy]["totals"][key] for mode in years for policy in ("baseline", "mpc")]
+        cells = " | ".join(f"{value:.{digits}f}{suffix}" for value in values)
+        print(f"| {label} | {cells} |")
+    for mode, year in years.items():
+        summary = year["summary"]
+        print(f"{mode}: {summary['cooling_energy_saving_pct']:.1f} % less cooling electricity, "
+              f"{summary['cost_saving_k']:.1f} k$ and {summary['co2_saving_t']:.0f} t CO2 saved per year")
 
 
 def transient_energy_closure() -> float:
@@ -141,6 +170,7 @@ def main() -> None:
             status = plant.supervisor.residual.status()
             print(f"{name}: junction prediction error {status.rmse_physics_k:.2f} K physics alone, "
                   f"{status.rmse_hybrid_k:.2f} K with the learned correction ({status.samples} samples)")
+    print_annual()
     print(f"Transient energy closure error: {transient_energy_closure():.2e} (target < 1e-3)")
     print(f"Wall time: {time.perf_counter() - started:.1f} s")
 

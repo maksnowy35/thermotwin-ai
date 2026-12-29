@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+Annual climate and a booster heat pump.
+
+- Physics: booster heat pump at the district-heating interface for a conventional 70 °C network
+  (Carnot-fraction COP; heat sold = waste heat + compressor work). New ERE KPI; the compressor's
+  electricity counts in cost, CO₂ and ERE, not in pPUE.
+- District-heating mode (direct or booster) per twin session; the MPC prices the booster's
+  electricity and the higher-grade heat.
+- Typical Warsaw year from 1991–2020 monthly normals: spline through the monthly means, seeded
+  AR(1) day-to-day weather, diurnal cycle, humidity from the monthly RH.
+- Annual evaluation: 8760 steady-state hours for the baseline and the MPC's steady optimum in both
+  district-heating modes, yearly and monthly totals, supply-temperature duration curve;
+  `POST /api/annual`.
+- Copilot: `run_annual_report` tool, also in the offline engine (English and Polish).
+- UI: annual energy tab, heat-recovery switch, booster readouts on the P&ID, ERE on the KPI board.
+- Benchmark: annual table for both district-heating modes.
+
 ## 0.3.0
 
 Hybrid physics + ML in the MPC.

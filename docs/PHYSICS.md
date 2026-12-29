@@ -189,6 +189,22 @@ T_{evap} = T_{chw} - 5\,K,\quad T_{cond} = T_{db} + 12\,K$$
 
 Wet-bulb temperature from dry-bulb and RH via Stull (2011).
 
+### 6a. Booster heat pump (district-heating mode "booster")
+
+A conventional (3rd-generation) network needs about 70 °C, which waste heat at 35–45 °C cannot
+feed directly. In booster mode step 1 is replaced by a heat pump whose evaporator cools the
+facility water and whose condenser heats the network's supply line:
+
+$$\dot Q_{del} = \dot Q_{src} + W,\qquad COP = \frac{\dot Q_{del}}{W} = \mathrm{clip}\!\left(\eta_{II}\frac{T_{cond}}{T_{cond} - T_{evap}},\ 1.5,\ 7\right)$$
+
+with $T_{cond}$ = 70 °C + 3 K, $T_{evap} = T_{fwr} - \dot q_{src}/(\dot m_f c_w) - 3\,K$ (the water leaving the
+evaporator, found by four fixed-point passes) and $\eta_{II} = 0.5$. The network takes up to
+$\dot Q_{del,max}(T_{db})$, the same degree-day shape scaled to a 200 kW booster, so
+$\dot q_{src} = \min\big(\dot Q_{del,max}(1 - 1/COP),\ \dot q_{needed}\big)$. Warmer facility water raises
+$T_{evap}$ and the COP: about 3.5 with 30 °C facility water and 4.4 with 40 °C at part load. The heat sold is
+$\dot Q_{del}$ and is priced as high-grade heat; the compressor electricity $W$ is not cooling
+power, so it stays out of pPUE and appears in ERE and in the cost.
+
 ## 7. KPIs
 
 | KPI | Definition |
@@ -196,10 +212,37 @@ Wet-bulb temperature from dry-bulb and RH via Stull (2011).
 | pPUE | $(P_{IT} + P_{cooling})/P_{IT}$, cooling = TCS pump + FWS pump + fans + chiller |
 | WUE | site water use [L/h] / IT power [kW] → L/kWh |
 | Thermal margin | $T_{max} - \max_i T_{chip,i}$ (hottest tray) |
-| Net energy cost | $(P_{IT} + P_{cooling})\,c_e + \dot V_{water} c_w - \dot q_{DH} c_{heat}$ [$/h] |
-| CO₂ | grid emissions of $P_{IT} + P_{cooling}$ minus boiler emissions displaced by recovered heat |
+| ERE | $(P_{IT} + P_{cooling} + W_{HP} - \dot Q_{sold})/P_{IT}$ (The Green Grid's energy reuse effectiveness) |
+| Net energy cost | $(P_{IT} + P_{cooling} + W_{HP})\,c_e + \dot V_{water} c_w - \dot Q_{sold} c_{heat}$ [$/h]; high-grade heat is priced higher |
+| CO₂ | grid emissions of $P_{IT} + P_{cooling} + W_{HP}$ minus boiler emissions displaced by the heat sold |
 
-## 8. Verification targets (backend/tests/test_physics.py)
+## 8. Typical year and annual evaluation
+
+**Weather** (`sim/climate.py`). Hourly dry-bulb temperature and RH for Warsaw, synthesised from
+1991–2020 monthly normals (WMO 12375; sources in the module docstring): a periodic cubic spline
+through the monthly means, corrected until every month averages to its normal; a seeded AR(1)
+day-to-day anomaly (persistence 0.75, σ from 5.5 K in January to 2.0 K in July) with its monthly
+means removed; a cosine diurnal cycle with the month's mean daily range, warmest at 15:00; a
+daily-constant vapour pressure that reproduces the monthly mean RH. Wet bulb via Stull (2011).
+It is a statistically faithful year, not a measured test reference year.
+
+**Load.** 85 kW of inference with a ±4 % daily swing; training jobs at 150 kW, 4–36 h long, with
+exponential gaps sized to a chosen share of the hours.
+
+**Steady state per hour** (`sim/annual.py`). The slowest loop time constant is minutes, so each
+hour is evaluated at steady state: rack heat balance $T_{ret} = T_{sup} + \dot Q_{IT}/(\dot m c_p)$,
+pump speed from the system curve, the most starved tray of a clean rack for the junction
+($\varepsilon$-NTU per tray), CDU capacity at a fully open valve, and the plant model of section 6
+at the facility-water setpoint.
+
+* **Baseline:** 32 °C supply, flow for 3 bar, plant 4 K below supply; where the CDU cannot move the
+  load the supply floats up in 0.05 K steps until it can, as it does live.
+* **MPC steady optimum:** for every hour, the cheapest point of a supply × flow grid (26–44 °C in
+  1 K, 100–330 L/min in 10 L/min, plant 3 K below supply) that keeps 5 K of junction margin, a
+  return below 58 °C, the pump within full speed and the CDU and plant within capacity. This is the
+  operating point the MPC converges to when load and weather hold still; transients are left out.
+
+## 9. Verification targets (backend/tests/test_physics.py)
 
 * Steady state: rack, CDU, plant and whole-system energy balances close to < 0.1 %.
 * Transient: $E_{IT} + E_{pump} - E_{rej} = \Delta U$ (stored energy) to < 0.1 % of throughput.
@@ -210,3 +253,9 @@ Wet-bulb temperature from dry-bulb and RH via Stull (2011).
 * Manifolds (`tests/test_manifold.py`): flow conservation to 10⁻¹², each branch on its own curve,
   even split with ideal headers, the friction and momentum regimes, calibration against the lumped
   pressure drop, the blocked tray is the starved one.
+* Booster: $\dot Q_{del} = \dot Q_{src} + W$ to 10⁻¹², the COP stays below Carnot and never falls as
+  the source warms, the facility water is never cooled below its setpoint.
+* Typical year (`tests/test_climate.py`): every monthly mean, daily range and mean RH matches its
+  normal; RH within 0–100 %, wet bulb below dry bulb; seeded and reproducible.
+* Annual (`tests/test_annual.py`): rejected heat equals the CDU duty at every feasible point, the MPC
+  keeps ≥ 5 K all year with no unmet hours, monthly sums equal the totals.
