@@ -4,11 +4,12 @@ import type { ConnectionState } from "../hooks/useTwin";
 import { fixed, simClock } from "../lib/format";
 import type { Frame } from "../lib/types";
 
-export type Tab = "live" | "pareto" | "events";
+export type Tab = "live" | "pareto" | "annual" | "events";
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "live", label: "Live twin" },
   { id: "pareto", label: "Pareto explorer" },
+  { id: "annual", label: "Annual energy" },
   { id: "events", label: "Event log" },
 ];
 
@@ -39,7 +40,7 @@ export function TopBar({ tab, onTab, frame, connection, eventCount, onOpenCopilo
           <p className="text-[12px] text-muted">150 kW direct-to-chip rack, CDU and heat recovery</p>
         </div>
 
-        <nav role="tablist" aria-label="Views" className="flex gap-1">
+        <nav role="tablist" aria-label="Views" className="-mx-1 flex max-w-full gap-1 overflow-x-auto px-1">
           {TABS.map((item) => (
             <button
               key={item.id}
@@ -47,7 +48,7 @@ export function TopBar({ tab, onTab, frame, connection, eventCount, onOpenCopilo
               type="button"
               aria-selected={tab === item.id}
               onClick={() => onTab(item.id)}
-              className={`rounded-md px-3 py-1.5 text-[13.5px] ${
+              className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-[13.5px] sm:px-3 ${
                 tab === item.id ? "bg-raised text-ink" : "text-muted hover:text-ink"
               }`}
             >

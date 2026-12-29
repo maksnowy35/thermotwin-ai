@@ -72,7 +72,13 @@ export interface Telemetry {
   throttle: number;
   q_hx_kw: number;
   eps_hx: number;
+  /** heat sold; in booster mode the recovered heat plus the compressor work */
   dh_kw: number;
+  /** heat taken out of the facility water */
+  dh_source_kw: number;
+  heat_pump_kw: number;
+  heat_pump_cop: number;
+  dh_mode: DhMode;
   dh_demand_kw: number;
   dry_cooler_kw: number;
   chiller_kw_th: number;
@@ -89,6 +95,7 @@ export interface Telemetry {
   water_l_h: number;
   margin_k: number;
   cost_per_h: number;
+  ere: number;
   co2_kg_h: number;
   fouling_est: number;
   pump_health_est: number;
@@ -125,6 +132,8 @@ export interface BurstStatus {
 
 export type ManifoldLayout = "U" | "Z";
 
+export type DhMode = "direct" | "booster";
+
 export interface ScenarioStatus {
   burst: BurstStatus | null;
   heatwave: boolean;
@@ -133,6 +142,7 @@ export interface ScenarioStatus {
   blocked_cold_plate: { tray: number; blocked_pct: number } | null;
   tim_degradation: number;
   manifold: ManifoldLayout;
+  dh_mode: DhMode;
   base_load_kw: number;
   nominal_ambient_c: number;
   nominal_rh_pct: number;
@@ -201,6 +211,7 @@ export interface SettingsPatch {
   speed?: number;
   manifold?: ManifoldLayout;
   mpc_learning?: boolean;
+  dh_mode?: DhMode;
 }
 
 export interface SweepPoint {
@@ -229,6 +240,49 @@ export interface SweepRequest {
   r_scales: number[];
   supply_temps_c: number[];
   ambient_c: number;
+}
+
+export interface AnnualRequest {
+  dh_mode: DhMode;
+  training_share_pct: number;
+}
+
+export interface AnnualTotals {
+  it_mwh: number;
+  cooling_mwh: number;
+  pump_mwh: number;
+  fan_mwh: number;
+  chiller_mwh: number;
+  heat_sold_mwh: number;
+  heat_pump_mwh: number;
+  water_m3: number;
+  cost_k: number;
+  co2_t: number;
+  ppue: number;
+  wue_l_per_kwh: number;
+  ere: number;
+  chiller_hours: number;
+  adiabatic_hours: number;
+  unmet_hours: number;
+  min_margin_k: number;
+}
+
+export interface AnnualPolicy {
+  totals: AnnualTotals;
+  monthly: { cooling_mwh: number[]; heat_sold_mwh: number[]; cost_k: number[]; ppue: number[] };
+  daily: { cooling_kwh: number[]; supply_c: number[] };
+  /** hourly supply temperature sorted warmest first, every 24th hour */
+  supply_duration_c: number[];
+}
+
+export interface AnnualResult {
+  spec: { dh_mode: DhMode; training_share: number; seed: number };
+  climate: { monthly_mean_c: number[]; daily_mean_c: number[]; min_c: number; max_c: number };
+  training_hours: number;
+  days_in_month: number[];
+  baseline: AnnualPolicy;
+  mpc: AnnualPolicy;
+  summary: { cooling_energy_saving_pct: number; cost_saving_k: number; co2_saving_t: number };
 }
 
 export interface CounterfactualRun {

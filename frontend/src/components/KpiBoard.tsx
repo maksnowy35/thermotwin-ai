@@ -17,6 +17,7 @@ const ROWS: Row[] = [
   { label: "Tray flow spread", unit: "%", digits: 1, value: (t) => t.flow_spread_pct },
   { label: "Water use", unit: "L/kWh", digits: 2, value: (t) => t.wue },
   { label: "Heat sold", unit: "kW", digits: 1, value: (t) => t.dh_kw },
+  { label: "Energy reuse effectiveness", unit: "", digits: 3, value: (t) => t.ere },
   { label: "Net energy cost", unit: "$/h", digits: 2, value: (t) => t.cost_per_h },
   { label: "Supply temperature", unit: "°C", digits: 1, value: (t) => t.t_supply },
   { label: "Pump flow", unit: "L/min", digits: 0, value: (t) => t.flow_lpm },

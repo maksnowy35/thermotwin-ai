@@ -1,5 +1,6 @@
 import { useCallback, useState } from "react";
 
+import { AnnualReport } from "./components/AnnualReport";
 import { CopilotDrawer } from "./components/CopilotDrawer";
 import { EventLog } from "./components/EventLog";
 import { KpiBoard } from "./components/KpiBoard";
@@ -116,6 +117,8 @@ export default function App() {
     );
   } else if (tab === "pareto") {
     content = <ParetoExplorer />;
+  } else if (tab === "annual") {
+    content = <AnnualReport />;
   } else if (tab === "events") {
     content = <EventLog events={twin.events} />;
   } else {

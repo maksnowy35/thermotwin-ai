@@ -62,12 +62,22 @@ def test_totals_agree_with_months_and_definitions(direct):
         assert sum(monthly["heat_sold_mwh"]) == pytest.approx(totals["heat_sold_mwh"], abs=0.01)
         assert totals["ppue"] == pytest.approx(1.0 + totals["cooling_mwh"] / totals["it_mwh"], abs=1e-4)
         assert len(direct[policy]["daily"]["cooling_kwh"]) == 365
+        duration = np.array(direct[policy]["supply_duration_c"])
+        assert len(duration) == 365 and np.all(np.diff(duration) <= 0.0)
 
 
 def test_baseline_supply_only_floats_where_the_cdu_runs_short(direct):
     supply = np.array(direct["baseline"]["daily"]["supply_c"])
     assert supply.min() == pytest.approx(32.0)
     assert supply.max() < 32.6
+
+
+def test_mpc_runs_warm_water_except_during_training(direct):
+    # without a training job the margin allows the warmest grid point; jobs pull the supply down
+    duration = direct["mpc"]["supply_duration_c"]
+    assert duration[0] == pytest.approx(44.0)
+    assert duration[-1] < 38.0
+    assert np.mean(direct["mpc"]["daily"]["supply_c"]) > np.mean(direct["baseline"]["daily"]["supply_c"]) + 5.0
 
 
 def test_booster_sells_more_heat_and_lowers_ere(direct, booster):

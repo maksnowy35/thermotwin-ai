@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { TwinApi } from "../hooks/useTwin";
 import { fixed, simClock } from "../lib/format";
 import type { Frame, ManifoldLayout, ScenarioAction, SettingsPatch } from "../lib/types";
+import { DH_MODE_OPTIONS, SegmentedChoice, type ChoiceOption } from "./SegmentedChoice";
 
 interface EventButtonProps {
   icon: ReactNode;
@@ -76,33 +77,10 @@ function Slider({ label, unit, min, max, step, value, onCommit }: SliderProps) {
   );
 }
 
-const LAYOUTS: { id: ManifoldLayout; label: string; detail: string }[] = [
+const LAYOUTS: ChoiceOption<ManifoldLayout>[] = [
   { id: "U", label: "U-type", detail: "Return leaves at the bottom" },
   { id: "Z", label: "Z-type", detail: "Return leaves at the top" },
 ];
-
-function ManifoldChoice({ value, onChange }: { value: ManifoldLayout; onChange: (layout: ManifoldLayout) => void }) {
-  return (
-    <fieldset>
-      <legend className="text-[13px] text-muted">Rack manifold</legend>
-      <div className="mt-1 grid grid-cols-2 gap-1 rounded-lg border border-line p-1">
-        {LAYOUTS.map((layout) => (
-          <label
-            key={layout.id}
-            className={`cursor-pointer rounded-md px-2 py-1.5 text-[13px] transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 ${
-              value === layout.id ? "bg-raised text-ink" : "text-muted hover:text-ink"
-            }`}
-          >
-            <input type="radio" name="manifold" value={layout.id} checked={value === layout.id}
-                   onChange={() => onChange(layout.id)} className="sr-only" />
-            <span className="block font-medium">{layout.label}</span>
-            <span className="block text-[11.5px] text-muted">{layout.detail}</span>
-          </label>
-        ))}
-      </div>
-    </fieldset>
-  );
-}
 
 interface ScenarioPanelProps {
   frame: Frame;
@@ -194,7 +172,10 @@ export function ScenarioPanel({ frame, twin }: ScenarioPanelProps) {
                 onCommit={(value) => settle({ ambient_c: value })} />
         <Slider label="Relative humidity" unit="%" min={10} max={90} step={5} value={scenario.nominal_rh_pct}
                 onCommit={(value) => settle({ rh_pct: value })} />
-        <ManifoldChoice value={scenario.manifold} onChange={(layout) => settle({ manifold: layout })} />
+        <SegmentedChoice name="manifold" legend="Rack manifold" options={LAYOUTS} value={scenario.manifold}
+                         onChange={(layout) => settle({ manifold: layout })} />
+        <SegmentedChoice name="dh-mode" legend="Heat recovery" options={DH_MODE_OPTIONS} value={scenario.dh_mode}
+                         onChange={(mode) => settle({ dh_mode: mode })} />
         <Slider label="Simulation speed" unit="×" min={1} max={60} step={1} value={frame.speed}
                 onCommit={(value) => settle({ speed: value })} />
         {frame.effective_speed !== undefined && frame.effective_speed > 0 && frame.effective_speed < frame.speed - 0.5 && (

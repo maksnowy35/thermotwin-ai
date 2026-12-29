@@ -313,7 +313,11 @@ export function PidDiagram({ telemetry: t, env, controller }: PidDiagramProps) {
       <rect x={660} y={88} width={80} height={44} rx={6} fill={COMPONENT_FILL} stroke={COMPONENT_STROKE} />
       <path d="M676 102 h48 M676 110 h48 M676 118 h48" stroke="#3a4450" />
       <path d="M700 84 V66" stroke={coolantColor(50)} strokeWidth={3} markerEnd="url(#arrow)" />
-      <Tag x={700} y={160} anchor="middle" lines={[`${fixed(t.dh_kw)} kW sold`, `demand ${fixed(t.dh_demand_kw, 0)} kW`]} />
+      <Tag x={700} y={160} anchor="middle"
+           lines={t.dh_mode === "booster"
+             ? [`${fixed(t.dh_kw)} kW sold at 70 °C`, `HP ${fixed(t.heat_pump_kw)} kW, COP ${fixed(t.heat_pump_cop)}`,
+                `demand ${fixed(t.dh_demand_kw, 0)} kW`]
+             : [`${fixed(t.dh_kw)} kW sold`, `demand ${fixed(t.dh_demand_kw, 0)} kW`]} />
 
       {/* dry cooler */}
       <Title x={831} y={44}>Dry cooler</Title>

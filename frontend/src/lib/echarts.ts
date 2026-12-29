@@ -1,4 +1,4 @@
-import { LineChart, ScatterChart } from "echarts/charts";
+import { BarChart, LineChart, ScatterChart } from "echarts/charts";
 import {
   AxisPointerComponent,
   GridComponent,
@@ -13,6 +13,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import { simClock } from "./format";
 
 echarts.use([
+  BarChart,
   LineChart,
   ScatterChart,
   GridComponent,

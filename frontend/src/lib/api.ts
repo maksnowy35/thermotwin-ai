@@ -1,4 +1,6 @@
 import type {
+  AnnualRequest,
+  AnnualResult,
   ChatMessage,
   CopilotInfo,
   CopilotReply,
@@ -43,6 +45,8 @@ export const api = {
     }),
 
   sweep: (body: SweepRequest) => request<SweepResult>("/api/sweep", { method: "POST", ...json(body) }),
+
+  annual: (body: AnnualRequest) => request<AnnualResult>("/api/annual", { method: "POST", ...json(body) }),
 
   copilotInfo: () => request<CopilotInfo>("/api/copilot/info"),
 

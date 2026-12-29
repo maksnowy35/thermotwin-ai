@@ -212,10 +212,13 @@ def _summarise(hourly: dict[str, np.ndarray], it_w: np.ndarray, month: np.ndarra
         "cooling_kwh": hourly["cooling_w"].reshape(365, 24).sum(axis=1) / 1000.0,
         "supply_c": hourly["supply_c"].reshape(365, 24).mean(axis=1),
     }
+    # duration curve: hourly supply temperature sorted warmest first, every 24th hour (365 points)
+    supply_duration = np.sort(hourly["supply_c"])[::-1][::24]
     return {
         "totals": {name: round(value, 4) if isinstance(value, float) else value for name, value in totals.items()},
         "monthly": {name: np.round(values, 4).tolist() for name, values in by_month.items()},
         "daily": {name: np.round(values, 3).tolist() for name, values in daily.items()},
+        "supply_duration_c": np.round(supply_duration, 2).tolist(),
     }
 
 
