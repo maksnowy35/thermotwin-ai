@@ -4,6 +4,7 @@
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776ab)
 ![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688)
 ![React 19 + TypeScript](https://img.shields.io/badge/React_19-TypeScript-3178c6)
+[![License: MIT](https://img.shields.io/badge/License-MIT-lightgrey)](LICENSE)
 
 A digital twin of a **150 kW direct-to-chip liquid-cooled AI rack**: the GPU cold plates, the
 coolant distribution unit (VFD pump, plate heat exchanger, control valve) and a facility plant
@@ -419,3 +420,7 @@ profile rather than a network model, the booster's COP is a fixed fraction of Ca
 chiller has no part-load curve. The load ripple is deterministic and stylised. The annual figures
 are hour-by-hour steady states over a synthetic typical year: they leave out transients and do not
 stand in for a measured reference year.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
