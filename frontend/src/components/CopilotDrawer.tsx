@@ -14,6 +14,7 @@ const SUGGESTIONS = [
   "Diagnose the current anomalies",
   "What is the status right now?",
   "Which flow and cold-plate design sits at the knee of the Pareto front?",
+  "What would a booster heat pump save over a typical year?",
 ];
 
 const TOOL_NAMES: Record<string, string> = {
@@ -21,6 +22,7 @@ const TOOL_NAMES: Record<string, string> = {
   diagnose_faults: "Ran fault diagnosis",
   get_live_telemetry: "Read live telemetry",
   run_pareto_sweep: "Ran Pareto sweep",
+  run_annual_report: "Ran annual evaluation",
 };
 
 function providerText(info: CopilotInfo | null): string {
