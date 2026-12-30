@@ -1,5 +1,10 @@
 # ThermoTwin AI
 
+[![CI](https://github.com/maksnowy35/thermotwin-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/maksnowy35/thermotwin-ai/actions/workflows/ci.yml)
+![Python 3.12](https://img.shields.io/badge/Python-3.12-3776ab)
+![FastAPI](https://img.shields.io/badge/FastAPI-SSE-009688)
+![React 19 + TypeScript](https://img.shields.io/badge/React_19-TypeScript-3178c6)
+
 A digital twin of a **150 kW direct-to-chip liquid-cooled AI rack**: the GPU cold plates, the
 coolant distribution unit (VFD pump, plate heat exchanger, control valve) and a facility plant
 that sells waste heat to a district-heating network before it spends electricity on fans or a
@@ -13,7 +18,7 @@ running real closed-loop simulations. An annual view runs every hour of a typica
 both strategies, with the heat sold either straight into a low-temperature network or through a
 booster heat pump into a conventional 70 °C one.
 
-![Live twin: P&ID with the per-tray rack heat map, baseline vs MPC KPIs, synchronized telemetry](docs/screenshots/live-twin.png)
+![A 150 kW training burst, then a heatwave: both controllers respond side by side on the P&ID, KPIs and telemetry](docs/demo.gif)
 
 There is no mocked data: every number on screen comes from an RK45 integration of energy
 balances whose closure is tested to 10⁻⁷ at steady state.
@@ -296,6 +301,8 @@ by 30 % (with hysteresis). Otherwise, or when switched off, it runs in shadow mo
 
 "AI" here means model-based optimisation, not a neural network: the decision logic is fully
 explainable and every plan is shown on screen (the dashed forecast on the junction chart).
+
+![Live twin during a burst and a heatwave: P&ID with the per-tray rack heat map, baseline vs MPC KPIs, synchronized telemetry](docs/screenshots/live-twin.png)
 
 ## Fault detection and copilot
 
